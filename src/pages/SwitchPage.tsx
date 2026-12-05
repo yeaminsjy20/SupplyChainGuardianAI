@@ -1,0 +1,513 @@
+import React from 'react';
+import { useNavigate } from 'react-router-dom';
+import {
+  AlertOctagon,
+  AlertTriangle,
+  ArrowRight,
+  CheckCircle2,
+  Leaf,
+  Plane,
+  RotateCcw,
+  Ship,
+  CalendarClock,
+} from 'lucide-react';
+import { useApp } from '../context/AppContext';
+import {
+  co2eAvoided,
+  feasibility,
+  formatCurrency,
+  switchNetSavings,
+} from '../lib/calc';
+import { Badge, Button, Card, LockedPanel, PrivacyValue } from '../components/ui';
+
+export const SwitchPage: React.FC = () => {
+  const { state, dispatch, t, isBuyingHouse, pushToast } = useApp();
+  const navigate = useNavigate();
+  const inp = state.switchInputs;
+
+  const effectiveAirFreight = inp.partialAirFreight
+    ? Math.round(inp.airFreightUsd * 0.5)
+    : inp.airFreightUsd;
+
+  const netSavings = switchNetSavings(effectiveAirFreight, inp.millPremiumUsd, inp.udFeeUsd);
+  const feas = feasibility(inp.udDays, inp.daysToCutoff, inp.deficitKg, inp.moqKg);
+  const co2Saved = co2eAvoided(inp.tonnes, inp.km);
+
+  const recommendedSwitch = feas.feasible && netSavings > 0;
+  const millDeliveryDay = inp.udDays + 2;
+
+  const updateInput = (patch: Partial<typeof inp>) => {
+    dispatch({ type: 'UPDATE_SWITCH_INPUTS', payload: patch });
+  };
+
+  const handleGenerateApprovals = () => {
+    pushToast({
+      variant: 'success',
+      title: 'Approval drafts prepared for PO #409',
+      description: 'Buyer Mill-Waiver, UD Amendment, and Mill C PO #409-R ready for sign-off.',
+    });
+    navigate('/approvals');
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Top Result Banner */}
+      <div
+        className={`rounded-2xl p-5 border-2 shadow-sm flex flex-col lg:flex-row lg:items-center justify-between gap-4 ${
+          feas.missesCutoff
+            ? 'bg-red-50 border-red-400 text-red-950'
+            : recommendedSwitch
+            ? 'bg-[#0B1530] border-teal-500 text-white'
+            : 'bg-amber-50 border-amber-400 text-amber-950'
+        }`}
+      >
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <Badge variant={feas.missesCutoff ? 'red' : recommendedSwitch ? 'teal' : 'amber'}>
+              {feas.missesCutoff
+                ? 'Gate Blocked: Infeasible'
+                : recommendedSwitch
+                ? 'Recommended: Switch to Buyer-Approved Mill C'
+                : 'Review Required'}
+            </Badge>
+            <Badge variant={feas.missesCutoff ? 'red' : 'green'}>
+              Confidence: {feas.confidencePct}%
+            </Badge>
+            <Badge variant="neutral" className="bg-white/90 text-slate-800 border-slate-300">
+              PO #409 · Buyer-EU-07
+            </Badge>
+          </div>
+
+          <h2 className="text-xl sm:text-2xl font-bold">
+            {feas.missesCutoff ? (
+              'Switch infeasible: UD amendment misses vessel cut-off.'
+            ) : isBuyingHouse ? (
+              'Mill C Reserve Switch Feasible — Protects Chattogram Vessel Cut-Off'
+            ) : (
+              <>
+                Projected Net Savings:{' '}
+                <span className={netSavings >= 0 ? 'text-teal-300 tabular-nums' : 'text-red-300'}>
+                  {formatCurrency(netSavings)}
+                </span>
+              </>
+            )}
+          </h2>
+
+          <p className={`text-xs ${feas.missesCutoff ? 'text-red-800' : recommendedSwitch ? 'text-slate-300' : 'text-amber-800'}`}>
+            {feas.missesCutoff
+              ? `UD lead time (${inp.udDays} days) exceeds remaining days to Chattogram vessel cut-off (${inp.daysToCutoff} days).`
+              : `UD completes in ${inp.udDays}d, Mill C delivers within ${millDeliveryDay}d vs ${inp.daysToCutoff}d cut-off window.`}
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => dispatch({ type: 'RESET_SWITCH_INPUTS' })}
+            icon={<RotateCcw className="w-3.5 h-3.5" />}
+            className="bg-white text-slate-800"
+          >
+            {t.buttons.reset}
+          </Button>
+          <Button
+            variant="primary"
+            onClick={handleGenerateApprovals}
+            disabled={feas.missesCutoff}
+            icon={<ArrowRight className="w-4 h-4" />}
+          >
+            {t.buttons.generateApprovals}
+          </Button>
+        </div>
+      </div>
+
+      {/* Feasibility & MOQ Gate Banners */}
+      {feas.missesCutoff && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-400 bg-red-50 p-4 flex items-start gap-3 text-red-900"
+        >
+          <AlertOctagon className="w-5 h-5 text-red-600 shrink-0 mt-0.5" aria-hidden="true" />
+          <div>
+            <p className="text-sm font-bold">
+              Switch infeasible: UD amendment misses vessel cut-off.
+            </p>
+            <p className="text-xs mt-0.5">
+              Reduce UD amendment window to &le; {inp.daysToCutoff} days or negotiate a vessel
+              rollover before issuing Mill C PO #409-R.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {feas.belowMoq && (
+        <div
+          role="status"
+          className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex items-start gap-3 text-amber-950"
+        >
+          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+          <div>
+            <p className="text-sm font-bold">
+              Deadstock-Waste Warning: Deficit ({inp.deficitKg.toLocaleString()} kg) is below Mill C
+              MOQ ({inp.moqKg.toLocaleString()} kg)
+            </p>
+            <p className="text-xs mt-0.5">
+              Ordering at Mill C&apos;s {inp.moqKg.toLocaleString()} kg MOQ creates{' '}
+              <strong>{feas.deadstockKg.toLocaleString()} kg</strong> residual yarn buffer unless
+              allocated to PO #412 or PO #424.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Side-by-Side Comparison */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Option A: Wait + Air Freight */}
+        <Card className="border-t-4 border-t-red-500">
+          <div className="flex items-start justify-between gap-2 mb-4">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-red-50 text-red-600 flex items-center justify-center">
+                <Plane className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">Option A: Wait + Air Freight</h3>
+                <p className="text-xs text-slate-500">Stay with Supplier B (+5d projected slip)</p>
+              </div>
+            </div>
+            <Badge variant="red">High Cost & Carbon</Badge>
+          </div>
+
+          <div className="space-y-3 text-sm">
+            <div className="flex items-center justify-between py-2 border-b border-slate-100">
+              <span className="text-slate-600">
+                {inp.partialAirFreight ? 'Partial Air-Freight Cost (50%)' : 'Air-Freight Total'}
+              </span>
+              <span className="font-bold text-red-600 tabular-nums">
+                <PrivacyValue
+                  hidden={isBuyingHouse}
+                  hiddenLabel={t.hiddenPrivacy}
+                  value={formatCurrency(effectiveAirFreight)}
+                />
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-2 border-b border-slate-100">
+              <span className="text-slate-600">§7.2 Penalty Risk (if air skipped)</span>
+              <span className="font-semibold text-slate-900">2% / day after 48h grace</span>
+            </div>
+            <div className="flex items-center justify-between py-2">
+              <span className="text-slate-600">Transport Carbon Footprint</span>
+              <span className="font-semibold text-red-700">High (602 g CO₂e/t·km)</span>
+            </div>
+          </div>
+        </Card>
+
+        {/* Option B: Switch to Mill C */}
+        <Card className="border-t-4 border-t-teal-500">
+          <div className="flex items-start justify-between gap-2 mb-4">
+            <div className="flex items-center gap-2.5">
+              <div className="w-9 h-9 rounded-lg bg-teal-50 text-teal-700 flex items-center justify-center">
+                <Ship className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-base font-bold text-slate-900">
+                  Option B: Switch to Buyer-Approved Mill C
+                </h3>
+                <p className="text-xs text-slate-500">Savar EPZ reserve lot · Ocean cut-off met</p>
+              </div>
+            </div>
+            <Badge variant={feas.missesCutoff ? 'red' : 'green'}>
+              {feas.missesCutoff ? 'Cut-off Missed' : 'On-Time Ocean'}
+            </Badge>
+          </div>
+
+          <div className="space-y-3 text-sm">
+            <div className="flex items-center justify-between py-2 border-b border-slate-100">
+              <span className="text-slate-600">Mill C Yarn Premium</span>
+              <span className="font-semibold text-slate-900 tabular-nums">
+                <PrivacyValue
+                  hidden={isBuyingHouse}
+                  hiddenLabel={t.hiddenPrivacy}
+                  value={`+${formatCurrency(inp.millPremiumUsd)}`}
+                />
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-2 border-b border-slate-100">
+              <span className="text-slate-600">BGMEA UD Amendment Fee</span>
+              <span className="font-semibold text-slate-900 tabular-nums">
+                <PrivacyValue
+                  hidden={isBuyingHouse}
+                  hiddenLabel={t.hiddenPrivacy}
+                  value={`+${formatCurrency(inp.udFeeUsd)}`}
+                />
+              </span>
+            </div>
+            <div className="flex items-center justify-between py-2">
+              <span className="text-slate-700 font-semibold">Net Savings vs Air Freight</span>
+              <span className="text-lg font-bold text-teal-700 tabular-nums">
+                <PrivacyValue
+                  hidden={isBuyingHouse}
+                  hiddenLabel={t.hiddenPrivacy}
+                  value={formatCurrency(netSavings)}
+                />
+              </span>
+            </div>
+          </div>
+        </Card>
+      </div>
+
+      {/* Editable Simulation Controls */}
+      <Card>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Interactive Switch Parameters (Live Math via <code>calc.ts</code>)
+            </h3>
+            <p className="text-xs text-slate-500">
+              Adjust any parameter to test UD cut-off gates, MOQ deadstock warnings, and net savings
+            </p>
+          </div>
+          <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer bg-slate-100 px-3 py-1.5 rounded-lg border border-slate-200">
+            <input
+              type="checkbox"
+              checked={inp.partialAirFreight}
+              onChange={(e) => updateInput({ partialAirFreight: e.target.checked })}
+              className="accent-teal-600 rounded"
+            />
+            <span>Partial Air-Freight Mode (50% split)</span>
+          </label>
+        </div>
+
+        {isBuyingHouse && (
+          <div className="mb-4">
+            <LockedPanel
+              title="Factory Unit Cost & Freight Inputs Masked"
+              reason="Air-freight cost, Mill C price premium, and UD fee inputs are hidden in Buying House mode."
+            />
+          </div>
+        )}
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div>
+            <label htmlFor="inp-deficit" className="block text-xs font-semibold text-slate-700 mb-1">
+              Yarn Deficit (kg)
+            </label>
+            <input
+              id="inp-deficit"
+              type="number"
+              min={0}
+              step={50}
+              value={inp.deficitKg}
+              onChange={(e) => updateInput({ deficitKg: Math.max(0, Number(e.target.value)) })}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 tabular-nums"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="inp-moq" className="block text-xs font-semibold text-slate-700 mb-1">
+              Mill C MOQ (kg)
+            </label>
+            <input
+              id="inp-moq"
+              type="number"
+              min={0}
+              step={100}
+              value={inp.moqKg}
+              onChange={(e) => updateInput({ moqKg: Math.max(0, Number(e.target.value)) })}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 tabular-nums"
+            />
+          </div>
+
+          <div>
+            <label htmlFor="inp-ud-days" className="block text-xs font-semibold text-slate-700 mb-1">
+              UD Amendment Window (days): <strong>{inp.udDays}d</strong>
+            </label>
+            <input
+              id="inp-ud-days"
+              type="range"
+              min={2}
+              max={12}
+              step={1}
+              value={inp.udDays}
+              onChange={(e) => updateInput({ udDays: Number(e.target.value) })}
+              className="w-full accent-teal-600 mt-2 cursor-pointer"
+            />
+            <div className="flex justify-between text-[11px] text-slate-400">
+              <span>2d (typical)</span>
+              <span>5d</span>
+              <span>12d (test gate)</span>
+            </div>
+          </div>
+
+          <div>
+            <label htmlFor="inp-cutoff" className="block text-xs font-semibold text-slate-700 mb-1">
+              Days to Vessel Cut-Off
+            </label>
+            <input
+              id="inp-cutoff"
+              type="number"
+              min={1}
+              max={30}
+              value={inp.daysToCutoff}
+              onChange={(e) => updateInput({ daysToCutoff: Math.max(1, Number(e.target.value)) })}
+              className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 tabular-nums"
+            />
+          </div>
+
+          {!isBuyingHouse && (
+            <>
+              <div>
+                <label htmlFor="inp-air" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Air-Freight Total ($)
+                </label>
+                <input
+                  id="inp-air"
+                  type="number"
+                  min={0}
+                  step={500}
+                  value={inp.airFreightUsd}
+                  onChange={(e) =>
+                    updateInput({ airFreightUsd: Math.max(0, Number(e.target.value)) })
+                  }
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 tabular-nums"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="inp-premium"
+                  className="block text-xs font-semibold text-slate-700 mb-1"
+                >
+                  Mill C Yarn Premium ($)
+                </label>
+                <input
+                  id="inp-premium"
+                  type="number"
+                  min={0}
+                  step={50}
+                  value={inp.millPremiumUsd}
+                  onChange={(e) =>
+                    updateInput({ millPremiumUsd: Math.max(0, Number(e.target.value)) })
+                  }
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 tabular-nums"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="inp-ud-fee" className="block text-xs font-semibold text-slate-700 mb-1">
+                  UD Amendment Fee ($)
+                </label>
+                <input
+                  id="inp-ud-fee"
+                  type="number"
+                  min={0}
+                  step={25}
+                  value={inp.udFeeUsd}
+                  onChange={(e) => updateInput({ udFeeUsd: Math.max(0, Number(e.target.value)) })}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 tabular-nums"
+                />
+              </div>
+            </>
+          )}
+        </div>
+      </Card>
+
+      {/* Timeline Graphic + CO2e Avoided */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <Card className="lg:col-span-2">
+          <div className="flex items-center gap-2 mb-4">
+            <CalendarClock className="w-4 h-4 text-teal-600" />
+            <h3 className="text-sm font-bold text-slate-900">
+              Execution Timeline: PO #409 Switch to Vessel Cut-Off
+            </h3>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+            {[
+              { step: 'Day 0 (Today)', title: 'PO & Waiver Issued', status: 'done' },
+              {
+                step: `Day ${inp.udDays}`,
+                title: 'UD Amendment Cleared',
+                status: feas.missesCutoff ? 'error' : 'done',
+              },
+              {
+                step: `Day ${millDeliveryDay}`,
+                title: 'Mill C Yarn Delivery',
+                status: millDeliveryDay > inp.daysToCutoff ? 'warn' : 'done',
+              },
+              {
+                step: `Day ${inp.daysToCutoff}`,
+                title: 'Chattogram Cut-Off',
+                status: feas.missesCutoff ? 'error' : 'done',
+              },
+            ].map((node) => (
+              <div
+                key={node.title}
+                className={`p-3 rounded-xl border text-xs space-y-1 ${
+                  node.status === 'error'
+                    ? 'bg-red-50 border-red-300 text-red-900'
+                    : node.status === 'warn'
+                    ? 'bg-amber-50 border-amber-300 text-amber-900'
+                    : 'bg-teal-50/70 border-teal-200 text-slate-900'
+                }`}
+              >
+                <div className="font-bold uppercase tracking-wide text-[11px]">{node.step}</div>
+                <div className="font-semibold flex items-center gap-1.5">
+                  {node.status === 'error' ? (
+                    <AlertOctagon className="w-3.5 h-3.5 text-red-600 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-3.5 h-3.5 text-teal-600 shrink-0" />
+                  )}
+                  <span>{node.title}</span>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+
+        {/* CO2e Avoided */}
+        <Card className="border-t-4 border-t-green-500">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <div className="flex items-center gap-2">
+              <Leaf className="w-4 h-4 text-green-600" />
+              <h3 className="text-sm font-bold text-slate-900">CO₂e Avoided</h3>
+            </div>
+            <Badge variant="green">{co2Saved.toFixed(2)} tCO₂e</Badge>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 mb-3">
+            <div>
+              <label htmlFor="inp-tonnes" className="block text-[11px] font-medium text-slate-600 mb-1">
+                Cargo (tonnes)
+              </label>
+              <input
+                id="inp-tonnes"
+                type="number"
+                min={0.1}
+                step={0.1}
+                value={inp.tonnes}
+                onChange={(e) => updateInput({ tonnes: Math.max(0, Number(e.target.value)) })}
+                className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 tabular-nums"
+              />
+            </div>
+            <div>
+              <label htmlFor="inp-km" className="block text-[11px] font-medium text-slate-600 mb-1">
+                Distance (km)
+              </label>
+              <input
+                id="inp-km"
+                type="number"
+                min={100}
+                step={100}
+                value={inp.km}
+                onChange={(e) => updateInput({ km: Math.max(0, Number(e.target.value)) })}
+                className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 tabular-nums"
+              />
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-500">
+            Formula: tonnes × km × (602 − 14) / 1,000,000. Illustrative; GLEC v3.2 / DEFRA emission
+            factors.
+          </p>
+        </Card>
+      </div>
+    </div>
+  );
+};

@@ -1,0 +1,407 @@
+import React, { useState, useEffect } from 'react';
+import {
+  AlertOctagon,
+  CheckCircle2,
+  FileUp,
+  Languages,
+  Lock,
+  ScanText,
+  Sparkles,
+} from 'lucide-react';
+import { CHALLAN_SAMPLES, type ChallanSample } from '../data/ocr';
+import { useApp } from '../context/AppContext';
+import { formatCurrency, normalizeBanglaNumerals } from '../lib/calc';
+import { Badge, Button, Card, LockedPanel, Skeleton, Stepper, type StepItem } from '../components/ui';
+
+export const OcrPage: React.FC = () => {
+  const { state, dispatch, t, isBuyingHouse, pushToast } = useApp();
+  const [selectedSample, setSelectedSample] = useState<ChallanSample>(CHALLAN_SAMPLES[0]);
+  const [stage, setStage] = useState<1 | 2 | 3>(3);
+  const [animating, setAnimating] = useState(false);
+
+  const [poRef, setPoRef] = useState(CHALLAN_SAMPLES[0].poRef);
+  const [qty, setQty] = useState(CHALLAN_SAMPLES[0].normalizedQty);
+  const [unitPrice, setUnitPrice] = useState(CHALLAN_SAMPLES[0].unitPriceUsd);
+  const [totalUsd, setTotalUsd] = useState(CHALLAN_SAMPLES[0].extractedTotalUsd);
+
+  const loadSample = (sample: ChallanSample) => {
+    setSelectedSample(sample);
+    setPoRef(sample.poRef);
+    setQty(sample.normalizedQty);
+    setUnitPrice(sample.unitPriceUsd);
+    setTotalUsd(sample.extractedTotalUsd);
+    setStage(1);
+    setAnimating(true);
+  };
+
+  useEffect(() => {
+    if (!animating) return;
+    const t1 = window.setTimeout(() => setStage(2), 450);
+    const t2 = window.setTimeout(() => {
+      setStage(3);
+      setAnimating(false);
+    }, 950);
+    return () => {
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+    };
+  }, [animating]);
+
+  const expectedTotal = Math.round(qty * unitPrice * 100) / 100;
+  const mathPasses = Math.abs(expectedTotal - totalUsd) < 0.01;
+
+  const steps: StepItem[] = [
+    {
+      id: 's1',
+      label: 'Stage 1: Deskew + contrast',
+      status: stage > 1 ? 'done' : 'active',
+    },
+    {
+      id: 's2',
+      label: 'Stage 2: Structured extraction',
+      status: stage > 2 ? 'done' : stage === 2 ? 'active' : 'pending',
+    },
+    {
+      id: 's3',
+      label: 'Stage 3: Math gate (qty × price == total)',
+      status: stage < 3 ? 'pending' : mathPasses ? 'done' : 'error',
+    },
+  ];
+
+  const handleVerifyCommit = () => {
+    if (!mathPasses) {
+      pushToast({
+        variant: 'error',
+        title: 'Math gate blocked commit',
+        description: `Expected ${formatCurrency(expectedTotal)} (${qty} × $${unitPrice}), got $${totalUsd}. Fix the mismatching field first.`,
+      });
+      return;
+    }
+    dispatch({
+      type: 'ADD_LEDGER_ROW',
+      payload: {
+        challanNo: selectedSample.challanNo,
+        supplier: selectedSample.supplierEnglish,
+        poRef,
+        material: selectedSample.materialEnglish,
+        qty,
+        unit: selectedSample.unit,
+        totalUsd,
+      },
+    });
+    pushToast({
+      variant: 'success',
+      title: 'Stock ledger updated',
+      description: `${selectedSample.challanNo} (${qty.toLocaleString()} ${selectedSample.unit}) verified and committed.`,
+    });
+  };
+
+  return (
+    <div className="space-y-5">
+      {/* Header Label + Dropzone + Sample Buttons */}
+      <Card>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+          <div className="flex items-center gap-2">
+            <ScanText className="w-5 h-5 text-teal-600" />
+            <h2 className="text-base font-bold text-slate-900">
+              Bangla/English Paper Challan Intake
+            </h2>
+            <Badge variant="amber">Simulated OCR output</Badge>
+          </div>
+          <Badge variant="teal" icon={<Languages className="w-3.5 h-3.5" />}>
+            Bangla Numeral Normalization Active (১২০০ → 1200)
+          </Badge>
+        </div>
+
+        {/* Visual-only Dropzone */}
+        <div className="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-5 text-center space-y-2 mb-4">
+          <FileUp className="w-7 h-7 text-slate-400 mx-auto" aria-hidden="true" />
+          <p className="text-sm font-semibold text-slate-700">
+            Visual-only challan dropzone (static demo)
+          </p>
+          <p className="text-xs text-slate-500">
+            Select a sample challan below to run the simulated 3-stage deskew, extraction, and
+            math-gate verification pipeline.
+          </p>
+          <div className="flex flex-wrap justify-center gap-2 pt-2">
+            {CHALLAN_SAMPLES.map((sample) => (
+              <Button
+                key={sample.id}
+                size="sm"
+                variant={selectedSample.id === sample.id ? 'secondary' : 'outline'}
+                onClick={() => loadSample(sample)}
+              >
+                Load {sample.label}
+              </Button>
+            ))}
+          </div>
+        </div>
+
+        <Stepper steps={steps} />
+      </Card>
+
+      {/* Split View: Left HTML/CSS Challan, Right Editable Extracted Fields */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        {/* Left: Paper Challan Mockup */}
+        <Card className="bg-[#FFFDF7] border-amber-200">
+          <div className="flex items-center justify-between border-b border-amber-200 pb-3 mb-4">
+            <div>
+              <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
+                Simulated Scanned Paper Challan
+              </span>
+              <h3 className="text-base font-bold text-slate-900 mt-0.5">
+                {selectedSample.supplierBangla}
+              </h3>
+            </div>
+            <Badge variant="neutral">{selectedSample.challanNo}</Badge>
+          </div>
+
+          <div className="space-y-3 text-sm">
+            <div className="grid grid-cols-2 gap-2 text-xs bg-white/80 p-3 rounded-lg border border-amber-200/80">
+              <div>
+                <span className="text-slate-500 block">তারিখ (Date)</span>
+                <span className="font-semibold text-slate-900">{selectedSample.dateText}</span>
+              </div>
+              <div>
+                <span className="text-slate-500 block">রেফারেন্স (PO Ref)</span>
+                <span className="font-semibold text-slate-900">{selectedSample.poRef}</span>
+              </div>
+            </div>
+
+            <div className="bg-white/90 rounded-lg border border-amber-200 p-4 space-y-2.5">
+              <div className="flex justify-between text-xs border-b border-slate-100 pb-2">
+                <span className="text-slate-500">মালামালের বিবরণ (Item)</span>
+                <span className="font-semibold text-slate-900">{selectedSample.materialBangla}</span>
+              </div>
+              <div className="flex justify-between text-xs border-b border-slate-100 pb-2">
+                <span className="text-slate-500">পরিমাণ (Quantity)</span>
+                <span className="font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded">
+                  {selectedSample.banglaQtyRaw}
+                </span>
+              </div>
+              <div className="flex justify-between text-xs border-b border-slate-100 pb-2">
+                <span className="text-slate-500">একক দর (Unit Price)</span>
+                <span className="font-semibold text-slate-900">
+                  {isBuyingHouse ? t.hiddenPrivacy : selectedSample.banglaUnitPriceRaw}
+                </span>
+              </div>
+              <div className="flex justify-between text-xs">
+                <span className="text-slate-500">মোট মূল্য (Handwritten Total)</span>
+                <span
+                  className={`font-bold px-2 py-0.5 rounded ${
+                    selectedSample.expectedPass
+                      ? 'bg-green-50 text-green-800'
+                      : 'bg-red-50 text-red-800'
+                  }`}
+                >
+                  {isBuyingHouse ? t.hiddenPrivacy : selectedSample.banglaTotalRaw}
+                </span>
+              </div>
+            </div>
+
+            {/* Bangla Numeral Normalization Highlight */}
+            <div className="rounded-lg bg-teal-50 border border-teal-200 p-3 flex items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 text-teal-900 font-medium">
+                <Sparkles className="w-4 h-4 text-teal-600 shrink-0" />
+                <span>Bangla Numeral Normalization:</span>
+              </div>
+              <span className="font-mono font-bold text-teal-900 bg-white px-2 py-1 rounded border border-teal-200">
+                {selectedSample.banglaQtyRaw.split(' ')[0]} →{' '}
+                {normalizeBanglaNumerals(selectedSample.banglaQtyRaw.split(' ')[0])}
+              </span>
+            </div>
+          </div>
+        </Card>
+
+        {/* Right: Editable Extracted Fields + Math Gate */}
+        <Card>
+          <div className="flex items-center justify-between mb-4">
+            <h3 className="text-sm font-bold text-slate-900">
+              Extracted Structured Fields (Editable)
+            </h3>
+            {stage < 3 ? (
+              <Badge variant="teal">Extracting...</Badge>
+            ) : mathPasses ? (
+              <Badge variant="green" icon={<CheckCircle2 className="w-3.5 h-3.5" />}>
+                Math Gate Passed
+              </Badge>
+            ) : (
+              <Badge variant="red" icon={<AlertOctagon className="w-3.5 h-3.5" />}>
+                Math Mismatch Detected
+              </Badge>
+            )}
+          </div>
+
+          {isBuyingHouse && (
+            <div className="mb-3">
+              <LockedPanel
+                title="Supplier Unit Price & Challan Value Masked"
+                reason="Buying House role masks unit price and total invoice values. Quantity reconciliation remains visible."
+              />
+            </div>
+          )}
+
+          <div className="space-y-3">
+            {stage < 3 ? (
+              <div className="space-y-3 py-4" aria-label="Extracting challan fields">
+                <Skeleton className="h-9 w-full" />
+                <div className="grid grid-cols-3 gap-3">
+                  <Skeleton className="h-9 w-full" />
+                  <Skeleton className="h-9 w-full" />
+                  <Skeleton className="h-9 w-full" />
+                </div>
+                <Skeleton className="h-12 w-full" />
+              </div>
+            ) : (
+              <>
+            <div>
+              <label htmlFor="ocr-po" className="block text-xs font-semibold text-slate-700 mb-1">
+                PO Reference
+              </label>
+              <input
+                id="ocr-po"
+                type="text"
+                value={poRef}
+                onChange={(e) => setPoRef(e.target.value)}
+                className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div>
+                <label htmlFor="ocr-qty" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Qty ({selectedSample.unit})
+                </label>
+                <input
+                  id="ocr-qty"
+                  type="number"
+                  value={qty}
+                  onChange={(e) => setQty(Math.max(0, Number(e.target.value)))}
+                  className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 tabular-nums"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="ocr-price" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Unit Price ($)
+                </label>
+                {isBuyingHouse ? (
+                  <div className="px-3 py-2 text-xs rounded-lg border border-slate-200 bg-slate-100 text-slate-600 flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Hidden</span>
+                  </div>
+                ) : (
+                  <input
+                    id="ocr-price"
+                    type="number"
+                    step={0.01}
+                    value={unitPrice}
+                    onChange={(e) => setUnitPrice(Math.max(0, Number(e.target.value)))}
+                    className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 tabular-nums"
+                  />
+                )}
+              </div>
+
+              <div>
+                <label htmlFor="ocr-total" className="block text-xs font-semibold text-slate-700 mb-1">
+                  Extracted Total ($)
+                </label>
+                {isBuyingHouse ? (
+                  <div className="px-3 py-2 text-xs rounded-lg border border-slate-200 bg-slate-100 text-slate-600 flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5" />
+                    <span>Hidden</span>
+                  </div>
+                ) : (
+                  <input
+                    id="ocr-total"
+                    type="number"
+                    step={0.01}
+                    value={totalUsd}
+                    onChange={(e) => setTotalUsd(Math.max(0, Number(e.target.value)))}
+                    className={`w-full px-3 py-2 text-sm rounded-lg border-2 tabular-nums ${
+                      mathPasses
+                        ? 'border-green-400 bg-green-50/40'
+                        : 'border-red-500 bg-red-50 text-red-900 font-bold'
+                    }`}
+                  />
+                )}
+              </div>
+            </div>
+
+            {/* Math Check Banner */}
+            {!isBuyingHouse && (
+              <div
+                className={`p-3 rounded-lg border text-xs ${
+                  mathPasses
+                    ? 'bg-green-50 border-green-200 text-green-900'
+                    : 'bg-red-50 border-red-300 text-red-900'
+                }`}
+              >
+                {mathPasses ? (
+                  <span>
+                    <strong>Math Check Passed:</strong> {qty} × ${unitPrice.toFixed(2)} ={' '}
+                    <strong>{formatCurrency(expectedTotal)}</strong> matches extracted total.
+                  </span>
+                ) : (
+                  <span>
+                    <strong>Math Mismatch:</strong> {qty} × ${unitPrice.toFixed(2)} ={' '}
+                    <strong>${expectedTotal.toFixed(2)}</strong>, but extracted total is{' '}
+                    <strong>${totalUsd.toFixed(2)}</strong>. Correct the red field above to pass
+                    verification.
+                  </span>
+                )}
+              </div>
+            )}
+
+            <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs text-slate-500">{selectedSample.notes}</span>
+              <Button
+                variant={mathPasses ? 'primary' : 'danger'}
+                onClick={handleVerifyCommit}
+                disabled={stage < 3}
+              >
+                {t.buttons.verifyLedger}
+              </Button>
+            </div>
+              </>
+            )}
+          </div>
+        </Card>
+      </div>
+
+      {/* Mock Ledger Rows Committed */}
+      {state.ledgerRows.length > 0 && (
+        <Card>
+          <h3 className="text-sm font-bold text-slate-900 mb-3">
+            Verified Stock Ledger Updates (Session Mock)
+          </h3>
+          <div className="divide-y divide-slate-100">
+            {state.ledgerRows.map((row) => (
+              <div
+                key={row.id}
+                className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
+              >
+                <div>
+                  <span className="font-bold text-slate-900">{row.challanNo}</span> ·{' '}
+                  <span className="text-slate-700">{row.supplier}</span> ·{' '}
+                  <Badge variant="navy">{row.poRef}</Badge>
+                </div>
+                <div className="flex items-center gap-3">
+                  <span className="font-semibold text-teal-700 tabular-nums">
+                    +{row.qty.toLocaleString()} {row.unit}
+                  </span>
+                  {!isBuyingHouse && (
+                    <span className="text-slate-600 tabular-nums">
+                      ${row.totalUsd.toLocaleString()}
+                    </span>
+                  )}
+                  <Badge variant="green">Committed {row.verifiedAt}</Badge>
+                </div>
+              </div>
+            ))}
+          </div>
+        </Card>
+      )}
+    </div>
+  );
+};
