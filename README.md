@@ -1,94 +1,47 @@
 # SupplyChain Guardian AI
 
-A predictive supply-chain control tower prototype designed for Bangladesh Ready-Made Garment (RMG) export factories. Built for **Aethermind 2026 (BUCC) — Track 2.5: Industry & Enterprise Automation (Round 1)** by **Team AlterEGO**.
+A predictive supply-chain control tower and contract copilot for Bangladesh Ready-Made Garment (RMG) export factories. Built for **Aethermind 2026 (BUCC) — Track 2.5: Industry & Enterprise Automation** by **Team AlterEGO**.
 
-**Live demo:** https://supplychainguardian.vercel.app
+**Live frontend:** https://supplychainguardian.vercel.app
 
-> **Static / Simulated Demo Notice:** This is a 100% static frontend prototype. There is no backend, database, external API, or live AI/ML/OCR/LLM inference. All data, OCR extractions, SQL/RAG copilot outputs, and approval workflows are simulated in-browser using deterministic math and hardcoded mock datasets. All figures are illustrative.
+## What's Inside (Round 2 Production MVP)
+- **Closed-Loop React 18 + TypeScript Frontend (`src/`)**:
+  - Live KPIs & PO risk mix synced across Dashboard, Active POs, BOM & Stock, Switch Optimizer, Challan OCR, AI Copilot, and Approvals.
+  - Route-level RBAC guards (`RequireRole`), strict `Buying House` buyer-code scoping (`Buyer-EU-07` only) with zero `$` margin leaks, Merchandiser-vs-Factory-MD approval separation, and locked post-signoff drafts.
+  - **Excel vs. Floor Reality** BOM diff, 1-click **100 kg MOQ Reallocation** to `PO #412`, fixed `udDays + 2 <= daysToCutoff` infeasibility gate, and 4s/20s API circuit breaker with offline replay fallback.
+- **FastAPI + Non-Wrapper AI Backend (`backend/`)**:
+  - **Tenant & Buyer Isolation:** Automatic SQLAlchemy `do_orm_execute` session hook enforcing `factory_id` (and `buyer_code` for `Buying House`) across both SQLite and PostgreSQL, plus strict Pydantic allowlist schemas.
+  - **Bangla/English Challan OCR (`ocr_pipeline.py`):** Decompression-bomb guard (`MAX_IMAGE_PIXELS`, `4096×4096`, `10 MB`, magic bytes, EXIF strip), OpenCV deskew + CLAHE, `০-৯` → `0-9` normalization, and hard **HTTP `422`** `Decimal` math gate + **HTTP `409`** replay block.
+  - **XGBoost Delay ML + `k >= 5` Anonymity (`risk_ml.py`):** Calibrated `XGBClassifier` trained on delivery history with `<60d` / `<5` deliveries rule-based fallback (`Dyeing House D`) and winsorized/bucketed `k >= 5` cross-factory benchmark lock.
+  - **SciPy MILP Switch Optimizer (`switch_milp.py`):** Constrained `scipy.optimize.milp` solving Mill C switch & MOQ buffer reallocation.
+  - **Zero-SQLi Copilot + ChromaDB RAG (`copilot.py`):** Whitelisted read-only SQL templates, pre-LLM PII/price redaction, RBAC-filtered ChromaDB contract citations, and fail-closed `OUT_OF_SCOPE` refusal.
+  - **Programmatic PDF Export (`pdf_export.py`):** ReportLab Buyer Mill-Waiver & EU DPP Scope 3 Carbon Certificate (zero HTML/JS injection).
 
-## Key Capabilities Demonstrated
-- **Executive Control Tower (`/dashboard`)**: Active PO risk overview, air-freight exposure, OTIF 12-week trend, and 14-day Chattogram vessel cut-off timeline.
-- **Active Purchase Orders (`/pos`)**: Searchable/filterable PO list with risk status and a detail drawer per PO.
-- **BOM & Stock MRP (`/bom`)**: PO #409 breakdown showing how unlogged paper challans hide true yarn deficits (`1,400 kg` deficit on `2,200 kg` required), with live wastage % simulation.
-- **Supplier Risk Intelligence (`/suppliers`)**: Supplier scorecards plus cross-factory SLA benchmarks locked behind a `k >= 5` k-anonymity threshold.
-- **Switch Optimizer (`/switch`)**: Side-by-side comparison of "Wait + Air Freight" vs. "Switch to Buyer-Approved Mill C", computing net savings (`$25,800` default), UD amendment cut-off feasibility, MOQ deadstock warnings, and illustrative GLEC v3.2 / DEFRA CO₂e avoided.
-- **Bangla/English Challan OCR (`/ocr`)**: Simulated 3-stage pipeline with Bangla numeral normalization (`১২০০` → `1200`) and strict `qty × unit_price == total` math verification gates.
-- **Contract & Data Copilot (`/copilot`)**: Scripted deterministic answers combining parameterized SQL result tables (`bom_deficit_by_po`) with contract clause RAG citations (e.g., §7.2 liquidated damages), RBAC (`factory_id`), and price/PII redaction indicators.
-- **Human-in-the-Loop Approvals (`/approvals`)**: Editable drafts for Buyer Mill-Waiver, UD Amendment, and Mill C PO #409 with an interactive audit log.
-- **Role-Based Privacy (`Merchandiser` / `Factory MD` / `Buying House`)**: Buying House views hide factory unit prices and CM costs behind `"Hidden by factory privacy policy"`.
-- **Bilingual UI (`EN / বাং`)**: Live English and Bangla interface translation.
+## 10-Minute Judge Quickstart
 
-## Tech Stack
-- React 18 + TypeScript + Vite
-- Tailwind CSS
-- `react-router-dom` (`HashRouter` for static hosting)
-- `recharts`
-- `lucide-react`
-- `framer-motion`
-- `@fontsource/inter` & `@fontsource/noto-sans-bengali`
-
-## Project Structure
-```
-├── docs/                  # Architecture, privacy/RBAC, and calculation methodology
-├── src/
-│   ├── components/
-│   │   ├── layout/        # AppShell (sidebar, top bar, role switcher), nav config
-│   │   └── ui/            # Reusable UI primitives (Card, Table, Modal, Drawer, Toast, ...)
-│   ├── context/           # AppContext (role, language, approvals, simulator state)
-│   ├── data/              # Hardcoded mock datasets (POs, BOM, suppliers, OCR, copilot, ...)
-│   ├── lib/calc.ts        # Deterministic supply-chain, feasibility, and CO₂e formulas
-│   ├── pages/             # 8 routed pages
-│   ├── i18n.ts            # English / Bangla translations
-│   ├── App.tsx            # Routes
-│   └── main.tsx           # Entry point
-├── index.html
-├── package.json
-└── vite.config.ts
-```
-
-## How to Run Locally
-
-Requires **Node.js 18+**.
-
+### 1. Frontend
 ```bash
 npm install
-npm run dev
+npm test        # Vitest unit & closed-loop RBAC tests
+npm run build   # TypeScript + Vite production bundle
+npm run dev     # http://localhost:5173
 ```
 
-To build for production static deployment:
-
+### 2. Backend & Automated 7-Gate Verifier
 ```bash
-npm run build
-npm run preview
+pip install -r backend/requirements.txt
+pytest backend/tests -v
+python backend/run_release_gates.py
+uvicorn app.main:app --app-dir backend --reload --port 8000
 ```
 
-## Static Deployment
-- Deploy `dist/` to **Vercel** or **Netlify** (uses `HashRouter`, so no server rewrite rules are required).
-- Live Deploy URL: https://supplychainguardian.vercel.app
+Health & readiness probes:
+- `GET http://localhost:8000/api/v1/health`
+- `GET http://localhost:8000/api/v1/health/ready`
 
 ## AI Tools & APIs Disclosure
-
-### AI tools used during development
-The team used the following AI tools to assist in building this project:
-
-| Tool | Provider |
-|---|---|
-| Antigravity | Google |
-| ChatGPT | OpenAI |
-| Claude | Anthropic |
-| Gemini | Google |
-| GitHub Copilot | GitHub / Microsoft |
-| Cursor | Anysphere |
-
-These tools assisted with code generation and refactoring, debugging, UI/UX ideation, documentation writing, mock data drafting, and English–Bangla translation drafts. All AI-assisted output was reviewed, tested, and edited by the team, and the team takes full responsibility for the final code and content.
-
-### AI models / external APIs used at runtime
-**None.** The deployed application does not call any AI model, LLM, OCR service, or third-party API. Every "AI" feature (risk prediction, OCR extraction, SQL/RAG copilot answers, approval drafts) is a deterministic simulation driven by hardcoded data in `src/data/` and formulas in `src/lib/calc.ts`. No user data leaves the browser.
-
-## Documentation
-See the [`/docs`](./docs) folder:
-- [`ARCHITECTURE.md`](./docs/ARCHITECTURE.md) — system architecture, directory structure, and privacy/RBAC design
-- [`METHODOLOGY.md`](./docs/METHODOLOGY.md) — BOM, switch-optimizer, and SDG CO₂e calculation methodology
+- **Development assistance:** Google Antigravity, Gemini, Claude, ChatGPT, GitHub Copilot, Cursor (all generated code reviewed, tested, and verified by the team).
+- **Runtime ML/AI stack:** Local `XGBoost`, `SciPy MILP`, `OpenCV`, `ChromaDB` (deterministic air-gapped embedder), and optional pre-redacted Vision API when `GEMINI_API_KEY` is configured.
 
 ## License
-This project is licensed under the [MIT License](./LICENSE).
+MIT License — see [LICENSE](./LICENSE).

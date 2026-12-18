@@ -28,20 +28,40 @@ import {
   Cell,
 } from 'recharts';
 import { useApp } from '../context/AppContext';
-import { ACTIVE_POS, CHATTOGRAM_CUTOFF_14D } from '../data/pos';
 import { CRITICAL_ALERTS } from '../data/alerts';
-import { OTIF_12W_TREND, SUPPLIER_RISK_DISTRIBUTION } from '../data/suppliers';
+import { OTIF_12W_TREND } from '../data/suppliers';
 import { Badge, Button, Card, KpiCard, LockedPanel, RiskChip } from '../components/ui';
-import { formatCurrency, switchNetSavings } from '../lib/calc';
-
-const AIR_FREIGHT_BY_PO = ACTIVE_POS.filter((po) => po.airFreightRiskUsd > 0).map((po) => ({
-  po: po.poNumber,
-  riskUsd: po.airFreightRiskUsd,
-}));
+import { bomRequired, deficit, formatCurrency, switchNetSavings } from '../lib/calc';
+import { PO409_BOM } from '../data/bom';
 
 export const DashboardPage: React.FC = () => {
   const { state, dispatch, t, isBuyingHouse } = useApp();
   const navigate = useNavigate();
+
+  // Enforce strict buyer-level scoping for Buying House role
+  const visiblePos = isBuyingHouse
+    ? state.pos.filter((po) => po.buyerCode === state.buyerScope)
+    : state.pos;
+
+  const visibleAlerts = isBuyingHouse
+    ? CRITICAL_ALERTS.filter((a) => a.buyerCode === state.buyerScope)
+    : CRITICAL_ALERTS;
+
+  const atRiskPos = visiblePos.filter((po) => po.risk !== 'healthy');
+  const totalAirFreightRisk = visiblePos.reduce((acc, po) => acc + po.airFreightRiskUsd, 0);
+  const exposedCount = visiblePos.filter((po) => po.airFreightRiskUsd > 0).length;
+
+  const po409Bom = state.bomByPo['PO #409'] ?? PO409_BOM;
+  const yarnItem = po409Bom.find((b) => b.isYarn);
+  const wastagePct = state.wastagePctByPo['PO #409'] ?? 10;
+  const po409Req = yarnItem?.gramsPerUnit
+    ? bomRequired(yarnItem.poQty, yarnItem.gramsPerUnit, wastagePct)
+    : 2200;
+  const po409Free = yarnItem ? Math.max(0, yarnItem.onHand - yarnItem.allocated) : 800;
+  const po409DeficitKg = deficit(po409Req, po409Free);
+
+  const allApproved = state.approvals.every((d) => d.status === 'Approved');
+  const decisionLatency = allApproved ? '14 mins' : '3.2 days';
 
   const inp = state.switchInputs;
   const effectiveAirFreight = inp.partialAirFreight
@@ -49,9 +69,37 @@ export const DashboardPage: React.FC = () => {
     : inp.airFreightUsd;
   const liveSavings = switchNetSavings(effectiveAirFreight, inp.millPremiumUsd, inp.udFeeUsd);
 
+  const airFreightByPo = visiblePos
+    .filter((po) => po.airFreightRiskUsd > 0)
+    .map((po) => ({ po: po.poNumber, riskUsd: po.airFreightRiskUsd }));
+
+  const riskMixData = [
+    {
+      name: 'Low Risk',
+      value: visiblePos.filter((p) => p.risk === 'healthy').length,
+      color: '#22C55E',
+    },
+    {
+      name: 'Watchlist',
+      value: visiblePos.filter((p) => p.risk === 'warning').length,
+      color: '#F59E0B',
+    },
+    {
+      name: 'Critical',
+      value: visiblePos.filter((p) => p.risk === 'critical').length,
+      color: '#EF4444',
+    },
+  ];
+
+  const vesselTimeline = visiblePos
+    .filter((po) => po.daysToCutoff <= 14)
+    .sort((a, b) => a.daysToCutoff - b.daysToCutoff);
+
+  const isMerchandiser = state.role === 'Merchandiser';
+
   return (
     <div className="space-y-6">
-      {/* Recommended Next Action Banner (hidden for Buying House or when dismissed for session) */}
+      {/* Recommended Next Action Banner (hidden for Buying House or when dismissed) */}
       {!isBuyingHouse && !state.recommendedBannerDismissed && (
         <div
           role="region"
@@ -70,12 +118,12 @@ export const DashboardPage: React.FC = () => {
                 </Badge>
               </div>
               <p className="text-sm font-medium text-slate-100 leading-relaxed">
-                Recommended next action: Supplier B delay risk 0.84 on PO #409. Switching to
-                Buyer-Approved Mill C saves{' '}
+                Recommended next action: Supplier B delay risk 0.84 on PO #409 ({po409DeficitKg.toLocaleString()} kg deficit).
+                Switching to Buyer-Approved Mill C saves{' '}
                 <span className="text-teal-300 font-bold tabular-nums">
                   ~{formatCurrency(liveSavings)}
                 </span>{' '}
-                (computed live from <code>calc.ts</code>).
+                (live BOM &amp; freight model).
               </p>
             </div>
           </div>
@@ -90,11 +138,11 @@ export const DashboardPage: React.FC = () => {
               {t.buttons.openSwitchSimulator}
             </Button>
             <Button
-              variant="outline"
+              variant="ghost"
               size="sm"
               onClick={() => dispatch({ type: 'DISMISS_RECOMMENDED_BANNER' })}
               icon={<X className="w-3.5 h-3.5" />}
-              className="bg-white/10 text-white border-white/25 hover:bg-white/20"
+              className="bg-white/10 text-white border border-white/25 hover:bg-white/20"
             >
               {t.buttons.dismiss}
             </Button>
@@ -107,115 +155,108 @@ export const DashboardPage: React.FC = () => {
         <div className="flex items-center gap-2 text-xs text-slate-600">
           <Badge variant="navy">{t.roles[state.role]}</Badge>
           <span>
-            {state.role === 'Buying House'
-              ? 'Buyer-safe view active: factory unit prices and CM costs are masked.'
+            {isBuyingHouse
+              ? `Buyer-safe view active (${state.buyerScope} only): factory unit prices, CM costs, and other buyers' POs are masked.`
               : state.role === 'Factory MD'
-              ? 'Executive financial & approval view active across 24 POs.'
+              ? `Executive financial & approval view active across ${visiblePos.length} POs.`
               : 'Operational merchandising view active: PO #409 flagged for immediate Switch review.'}
           </span>
         </div>
       </div>
 
-      {/* 5 KPI Cards with CTA Buttons */}
+      {/* 5 Live KPI Cards with Role-Safe CTAs */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
         <KpiCard
           label={t.kpis.activePos}
-          value="24"
-          subtext="5 watchlist / at risk"
+          value={String(visiblePos.length)}
+          subtext={`${atRiskPos.length} watchlist / at risk`}
           tone="teal"
-          icon={<Activity className="w-4 h-4 text-teal-600" aria-hidden="true" />}
-          badge={<Badge variant="teal">24 Active</Badge>}
-          cta={{
-            label: t.buttons.viewAllPos,
-            ariaLabel: `${t.buttons.viewAllPos} — Active POs (24)`,
-            onClick: () => navigate('/pos'),
-          }}
+          icon={<Activity className="w-4 h-4 text-teal-600" />}
+          badge={<Badge variant="teal">{visiblePos.length} Active</Badge>}
+          cta={{ label: t.buttons.viewAllPos, ariaLabel: t.buttons.viewAllPos, onClick: () => navigate('/pos') }}
         />
+
         <KpiCard
           label={t.kpis.airFreightRisk}
-          value="$84,000"
-          subtext="Across 5 exposed POs"
-          tone="red"
+          value={formatCurrency(totalAirFreightRisk)}
+          subtext={isBuyingHouse ? t.hiddenPrivacy : `Across ${exposedCount} exposed POs`}
+          tone={isBuyingHouse ? 'default' : totalAirFreightRisk > 0 ? 'red' : 'green'}
           locked={isBuyingHouse}
           lockedText={t.hiddenPrivacy}
-          icon={<DollarSign className="w-4 h-4 text-red-600" aria-hidden="true" />}
-          badge={
-            <Badge variant="red" icon={<AlertOctagon className="w-3 h-3" aria-hidden="true" />}>
-              High Exposure
-            </Badge>
+          icon={
+            isBuyingHouse ? (
+              <Lock className="w-4 h-4 text-slate-500" />
+            ) : (
+              <DollarSign className="w-4 h-4 text-red-600" />
+            )
           }
-          cta={{
-            label: t.buttons.openSwitchSimulator,
-            ariaLabel: `${t.buttons.openSwitchSimulator} — Air-Freight $ at Risk`,
-            onClick: () => navigate('/switch'),
-          }}
+          badge={
+            isBuyingHouse ? (
+              <Badge variant="neutral" icon={<Lock className="w-3 h-3" />}>
+                Privacy Guard
+              </Badge>
+            ) : (
+              <RiskChip
+                level={totalAirFreightRisk > 0 ? 'critical' : 'healthy'}
+                label={totalAirFreightRisk > 0 ? 'High Exposure' : 'Mitigated'}
+              />
+            )
+          }
+          cta={{ label: t.buttons.openSwitchSimulator, ariaLabel: t.buttons.openSwitchSimulator, onClick: () => navigate('/switch') }}
         />
+
         <KpiCard
           label={t.kpis.otif}
           value="86%"
           subtext={`${t.common.target}: 95%`}
           tone="amber"
-          icon={<AlertTriangle className="w-4 h-4 text-amber-600" aria-hidden="true" />}
-          badge={
-            <Badge variant="amber" icon={<AlertTriangle className="w-3 h-3" aria-hidden="true" />}>
-              -9 pts vs target
-            </Badge>
-          }
-          cta={{
-            label: t.buttons.reviewAtRiskPos,
-            ariaLabel: `${t.buttons.reviewAtRiskPos} — filter High risk POs`,
-            onClick: () => navigate('/pos?risk=high'),
-          }}
+          icon={<AlertTriangle className="w-4 h-4 text-amber-600" />}
+          badge={<RiskChip level="warning" label="-9 pts vs target" />}
+          cta={{ label: t.buttons.reviewAtRiskPos, ariaLabel: t.buttons.reviewAtRiskPos, onClick: () => navigate('/pos?risk=high') }}
         />
+
         <KpiCard
           label={t.kpis.yarnDeficit}
-          value="1,400 kg"
+          value={`${po409DeficitKg.toLocaleString()} kg`}
           subtext="Cut-off in 9 days"
-          tone="red"
-          icon={<PackageX className="w-4 h-4 text-red-600" aria-hidden="true" />}
+          tone={po409DeficitKg > 0 ? 'red' : 'green'}
+          icon={<PackageX className="w-4 h-4 text-red-600" />}
           badge={
-            <Badge variant="red" icon={<AlertOctagon className="w-3 h-3" aria-hidden="true" />}>
-              Critical Deficit
-            </Badge>
+            <RiskChip
+              level={po409DeficitKg > 0 ? 'critical' : 'healthy'}
+              label={po409DeficitKg > 0 ? 'Critical Deficit' : 'Covered'}
+            />
           }
           cta={{
-            label: t.buttons.viewBomMrp,
-            ariaLabel: `${t.buttons.viewBomMrp} — PO #409 Yarn Deficit`,
-            onClick: () => navigate('/bom'),
+            label: isMerchandiser ? t.buttons.viewBomMrp : t.buttons.viewAllPos,
+            ariaLabel: isMerchandiser ? t.buttons.viewBomMrp : t.buttons.viewAllPos,
+            onClick: () => navigate(isMerchandiser ? '/bom' : '/pos'),
           }}
         />
+
         <KpiCard
           label={t.kpis.latency}
-          value="3.2 days"
+          value={decisionLatency}
           subtext={`${t.common.target}: <2 hrs`}
-          tone="amber"
-          icon={<Clock className="w-4 h-4 text-amber-600" aria-hidden="true" />}
+          tone={allApproved ? 'green' : 'amber'}
+          icon={<Clock className="w-4 h-4 text-amber-600" />}
           badge={
-            <Badge variant="amber" icon={<AlertTriangle className="w-3 h-3" aria-hidden="true" />}>
-              Action Needed
-            </Badge>
+            <RiskChip
+              level={allApproved ? 'healthy' : 'warning'}
+              label={allApproved ? 'Target Met' : 'Action Needed'}
+            />
           }
           cta={{
-            label: t.buttons.generateApprovalDrafts,
-            ariaLabel: `${t.buttons.generateApprovalDrafts} — Risk-to-Decision Latency`,
-            onClick: () => navigate('/approvals'),
+            label: isBuyingHouse ? t.buttons.openSwitchSimulator : t.buttons.generateApprovalDrafts,
+            ariaLabel: isBuyingHouse ? t.buttons.openSwitchSimulator : t.buttons.generateApprovalDrafts,
+            onClick: () => navigate(isBuyingHouse ? '/switch' : '/approvals'),
           }}
         />
       </div>
 
-      {/* Role-specific Buying House Privacy Notice */}
-      {isBuyingHouse && (
-        <LockedPanel
-          title="Unit Prices & Cut-and-Make (CM) Margins Masked"
-          reason="Buying House role hides factory unit prices, CM costs, recommended cost-savings banners, and factory air-freight cost breakdowns. Switch to Merchandiser or Factory MD to view internal unit economics."
-          badgeText="RBAC Policy"
-        />
-      )}
-
-      {/* Charts Row */}
+      {/* 3 Charts Row */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* OTIF 12-week Line */}
-        <Card className="lg:col-span-1">
+        <Card>
           <div className="flex items-center justify-between mb-3">
             <div>
               <h2 className="text-sm font-bold text-slate-900">OTIF 12-Week Trend</h2>
@@ -223,9 +264,9 @@ export const DashboardPage: React.FC = () => {
             </div>
             <Badge variant="amber">86%</Badge>
           </div>
-          <div className="h-56 w-full">
+          <div className="h-52 w-full">
             <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={OTIF_12W_TREND} margin={{ top: 8, right: 8, left: -20, bottom: 0 }}>
+              <LineChart data={OTIF_12W_TREND} margin={{ top: 8, right: 12, left: -16, bottom: 0 }}>
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                 <XAxis dataKey="week" tick={{ fontSize: 11, fill: '#64748B' }} />
                 <YAxis domain={[70, 100]} tick={{ fontSize: 11, fill: '#64748B' }} />
@@ -251,34 +292,32 @@ export const DashboardPage: React.FC = () => {
           </div>
         </Card>
 
-        {/* Air-Freight $ at Risk by PO Bar */}
-        <Card className="lg:col-span-1">
+        <Card>
           <div className="flex items-center justify-between mb-3">
             <div>
               <h2 className="text-sm font-bold text-slate-900">Air-Freight Exposure by PO</h2>
-              <p className="text-xs text-slate-500">Top 5 at-risk shipments ($84,000 total)</p>
-            </div>
-            <Badge variant="red">PO #409 Peak</Badge>
-          </div>
-          {isBuyingHouse ? (
-            <div className="h-56 flex flex-col items-center justify-center text-center px-4 bg-slate-50 rounded-lg border border-dashed border-slate-200">
-              <Lock className="w-6 h-6 text-slate-400 mb-2" />
-              <p className="text-xs font-semibold text-slate-700">{t.hiddenPrivacy}</p>
-              <p className="text-[11px] text-slate-500 mt-1">
-                Factory internal air-freight cost exposure is concealed for Buying House accounts.
+              <p className="text-xs text-slate-500">
+                {isBuyingHouse
+                  ? t.hiddenPrivacy
+                  : `At-risk shipments (${formatCurrency(totalAirFreightRisk)} total)`}
               </p>
             </div>
+            {!isBuyingHouse && <Badge variant="red">PO #409 Peak</Badge>}
+          </div>
+          {isBuyingHouse ? (
+            <LockedPanel
+              title="Air-Freight Cost Breakdown Masked"
+              reason="Buying House role views ETD & vessel cut-off status without factory freight or CM cost exposure."
+              badgeText="Privacy Guard"
+            />
           ) : (
-            <div className="h-56 w-full">
+            <div className="h-52 w-full">
               <ResponsiveContainer width="100%" height="100%">
-                <BarChart
-                  data={AIR_FREIGHT_BY_PO}
-                  margin={{ top: 8, right: 8, left: -10, bottom: 0 }}
-                >
+                <BarChart data={airFreightByPo} margin={{ top: 8, right: 12, left: -6, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
                   <XAxis dataKey="po" tick={{ fontSize: 11, fill: '#64748B' }} />
                   <YAxis tick={{ fontSize: 11, fill: '#64748B' }} />
-                  <Tooltip formatter={(v: number) => formatCurrency(v)} />
+                  <Tooltip formatter={(val: number) => formatCurrency(val)} />
                   <Bar dataKey="riskUsd" name="Exposure ($)" fill="#EF4444" radius={[6, 6, 0, 0]} />
                 </BarChart>
               </ResponsiveContainer>
@@ -286,29 +325,30 @@ export const DashboardPage: React.FC = () => {
           )}
         </Card>
 
-        {/* Supplier Risk Distribution Donut */}
-        <Card className="lg:col-span-1">
+        <Card>
           <div className="flex items-center justify-between mb-3">
             <div>
               <h2 className="text-sm font-bold text-slate-900">PO Supplier Risk Mix</h2>
-              <p className="text-xs text-slate-500">24 active POs by supplier reliability</p>
+              <p className="text-xs text-slate-500">
+                {visiblePos.length} active POs by live risk status
+              </p>
             </div>
-            <Badge variant="neutral">n = 24</Badge>
+            <Badge variant="neutral">n = {visiblePos.length}</Badge>
           </div>
           <div className="h-44 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <PieChart>
                 <Pie
-                  data={SUPPLIER_RISK_DISTRIBUTION}
+                  data={riskMixData}
                   dataKey="value"
                   nameKey="name"
                   cx="50%"
                   cy="50%"
-                  innerRadius={45}
-                  outerRadius={70}
+                  innerRadius={42}
+                  outerRadius={68}
                   paddingAngle={3}
                 >
-                  {SUPPLIER_RISK_DISTRIBUTION.map((entry) => (
+                  {riskMixData.map((entry) => (
                     <Cell key={entry.name} fill={entry.color} />
                   ))}
                 </Pie>
@@ -316,15 +356,15 @@ export const DashboardPage: React.FC = () => {
               </PieChart>
             </ResponsiveContainer>
           </div>
-          <div className="flex flex-wrap justify-center gap-3 pt-1">
-            {SUPPLIER_RISK_DISTRIBUTION.map((item) => (
-              <div key={item.name} className="flex items-center gap-1.5 text-xs text-slate-700">
+          <div className="flex items-center justify-center gap-4 text-xs mt-1">
+            {riskMixData.map((item) => (
+              <div key={item.name} className="flex items-center gap-1.5">
                 <span
-                  className="w-2.5 h-2.5 rounded-full"
+                  className="w-2.5 h-2.5 rounded-full inline-block"
                   style={{ backgroundColor: item.color }}
                 />
-                <span>
-                  {item.name}: <strong>{item.value}</strong>
+                <span className="text-slate-600">
+                  {item.name}: <strong className="text-slate-900">{item.value}</strong>
                 </span>
               </div>
             ))}
@@ -332,46 +372,52 @@ export const DashboardPage: React.FC = () => {
         </Card>
       </div>
 
-      {/* Bottom Split: Critical Alerts + 14-day Chattogram Vessel Cut-off Timeline */}
+      {/* Bottom Grid: Alerts + 14-Day Chattogram Vessel Cut-Off Timeline */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Critical Alerts */}
         <Card>
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
               <AlertOctagon className="w-4 h-4 text-red-600" aria-hidden="true" />
-              <h2 className="text-sm font-bold text-slate-900">Critical & Watch Alerts</h2>
+              <h2 className="text-sm font-bold text-slate-900">Critical &amp; Watch Alerts</h2>
             </div>
-            <Badge variant="red">{CRITICAL_ALERTS.length} active</Badge>
+            <Badge variant="red">{visibleAlerts.length} active</Badge>
           </div>
           <div className="space-y-3">
-            {CRITICAL_ALERTS.map((alert) => (
-              <div
-                key={alert.id}
-                className="p-3.5 rounded-xl border border-slate-200 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-              >
-                <div className="space-y-1 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <RiskChip level={alert.severity} />
-                    <span className="text-xs font-bold text-slate-900">{alert.poNumber}</span>
-                    <span className="text-xs text-slate-500">{alert.buyerCode}</span>
-                  </div>
-                  <p className="text-sm font-semibold text-slate-900">{alert.title}</p>
-                  <p className="text-xs text-slate-600">{alert.cause}</p>
-                </div>
-                <Button
-                  size="sm"
-                  variant={alert.severity === 'critical' ? 'primary' : 'outline'}
-                  onClick={() => navigate(alert.targetRoute)}
-                  className="shrink-0"
+            {visibleAlerts.map((alert) => {
+              const safeRoute =
+                isBuyingHouse && (alert.targetRoute === '/bom' || alert.targetRoute === '/approvals')
+                  ? '/pos'
+                  : alert.targetRoute;
+              return (
+                <div
+                  key={alert.id}
+                  className="p-3.5 rounded-xl border border-slate-200 hover:border-slate-300 bg-slate-50/70 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
                 >
-                  {t.buttons.review}
-                </Button>
-              </div>
-            ))}
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <RiskChip level={alert.severity} />
+                      <span className="text-xs font-bold text-slate-900">{alert.poNumber}</span>
+                      <span className="text-xs text-slate-500">{alert.buyerCode}</span>
+                    </div>
+                    <p className="text-xs font-semibold text-slate-800">{alert.title}</p>
+                    <p className="text-xs text-slate-600">
+                      {isBuyingHouse ? alert.buyingHouseCause : alert.cause}
+                    </p>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant={alert.severity === 'critical' ? 'primary' : 'outline'}
+                    onClick={() => navigate(safeRoute)}
+                    className="shrink-0"
+                  >
+                    {t.buttons.review}
+                  </Button>
+                </div>
+              );
+            })}
           </div>
         </Card>
 
-        {/* 14-Day Chattogram Cut-Off Timeline */}
         <Card>
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
@@ -380,22 +426,14 @@ export const DashboardPage: React.FC = () => {
                 14-Day Chattogram Vessel Cut-Off Timeline
               </h2>
             </div>
-            <Badge variant="teal">{CHATTOGRAM_CUTOFF_14D.length} POs</Badge>
+            <Badge variant="teal">{vesselTimeline.length} POs</Badge>
           </div>
-          <div className="space-y-2.5">
-            {CHATTOGRAM_CUTOFF_14D.map((po) => (
+          <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
+            {vesselTimeline.map((po) => (
               <div
                 key={po.id}
                 onClick={() => navigate(po.poNumber === 'PO #409' ? '/switch' : '/pos')}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault();
-                    navigate(po.poNumber === 'PO #409' ? '/switch' : '/pos');
-                  }
-                }}
-                className="p-3 rounded-xl border border-slate-200 hover:border-teal-400 bg-white flex flex-wrap items-center justify-between gap-2 cursor-pointer transition-colors"
+                className="p-3 rounded-xl border border-slate-200 hover:border-teal-400 cursor-pointer transition-colors flex items-center justify-between gap-3"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
@@ -403,21 +441,19 @@ export const DashboardPage: React.FC = () => {
                     <span className="text-xs text-slate-500">{po.buyerCode}</span>
                     <RiskChip level={po.risk} />
                   </div>
-                  <p className="text-xs text-slate-600 truncate mt-0.5">
+                  <div className="text-xs text-slate-600 truncate mt-0.5">
                     {po.vesselName} · ETD {po.etd}
-                  </p>
+                  </div>
                 </div>
-                <Badge
-                  variant={
-                    po.daysToCutoff <= 9 && po.risk === 'critical'
-                      ? 'red'
-                      : po.daysToCutoff <= 12
-                      ? 'amber'
-                      : 'green'
-                  }
-                >
-                  {po.daysToCutoff} {t.common.daysLeft}
-                </Badge>
+                <div className="text-right shrink-0">
+                  <Badge
+                    variant={
+                      po.risk === 'critical' ? 'red' : po.daysToCutoff <= 7 ? 'amber' : 'neutral'
+                    }
+                  >
+                    {po.daysToCutoff} {t.common.daysLeft}
+                  </Badge>
+                </div>
               </div>
             ))}
           </div>

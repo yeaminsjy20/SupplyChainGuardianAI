@@ -1,5 +1,7 @@
-import React, { createContext, useContext, useReducer, useCallback } from 'react';
+import React, { createContext, useContext, useReducer, useCallback, useEffect } from 'react';
 import { i18n, type Language, type UserRole, type TranslationDict } from '../i18n';
+import { ACTIVE_POS, type PurchaseOrder } from '../data/pos';
+import { PO409_BOM, type BomItem } from '../data/bom';
 import {
   INITIAL_APPROVAL_DRAFTS,
   INITIAL_AUDIT_LOG,
@@ -7,6 +9,10 @@ import {
   type ApprovalStatus,
   type AuditLogEntry,
 } from '../data/approvals';
+import { bomRequired, co2eAvoided, deficit, feasibility, formatCurrency, switchNetSavings } from '../lib/calc';
+
+export const BUYING_HOUSE_BUYER_SCOPE = 'Buyer-EU-07';
+const UI_PREFS_KEY = 'scg_ui_prefs_v1';
 
 export interface SwitchInputs {
   deficitKg: number;
@@ -43,14 +49,20 @@ export interface ToastMessage {
 interface AppState {
   language: Language;
   role: UserRole;
+  buyerScope: string | null;
   sidebarCollapsed: boolean;
   mobileDrawerOpen: boolean;
   recommendedBannerDismissed: boolean;
+  pos: PurchaseOrder[];
+  bomByPo: Record<string, BomItem[]>;
+  wastagePctByPo: Record<string, number>;
+  moqAllocatedToPo412: boolean;
   switchInputs: SwitchInputs;
   approvals: ApprovalDraft[];
   auditLog: AuditLogEntry[];
   ledgerRows: LedgerEntry[];
   toasts: ToastMessage[];
+  apiMode: 'live' | 'offline';
 }
 
 export const DEFAULT_SWITCH_INPUTS: SwitchInputs = {
@@ -66,28 +78,57 @@ export const DEFAULT_SWITCH_INPUTS: SwitchInputs = {
   km: 7500,
 };
 
-const initialState: AppState = {
-  language: 'en',
-  role: 'Merchandiser',
-  sidebarCollapsed: false,
-  mobileDrawerOpen: false,
-  recommendedBannerDismissed: false,
-  switchInputs: DEFAULT_SWITCH_INPUTS,
-  approvals: INITIAL_APPROVAL_DRAFTS,
-  auditLog: INITIAL_AUDIT_LOG,
-  ledgerRows: [],
-  toasts: [],
-};
+function loadUiPrefs(): { language: Language; sidebarCollapsed: boolean } {
+  try {
+    const raw = window.localStorage.getItem(UI_PREFS_KEY);
+    if (!raw) return { language: 'en', sidebarCollapsed: false };
+    const parsed = JSON.parse(raw);
+    return {
+      language: parsed.language === 'bn' ? 'bn' : 'en',
+      sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
+    };
+  } catch {
+    return { language: 'en', sidebarCollapsed: false };
+  }
+}
+
+function buildInitialState(prefs?: { language: Language; sidebarCollapsed: boolean }): AppState {
+  const ui = prefs ?? loadUiPrefs();
+  return {
+    language: ui.language,
+    role: 'Merchandiser',
+    buyerScope: null,
+    sidebarCollapsed: ui.sidebarCollapsed,
+    mobileDrawerOpen: false,
+    recommendedBannerDismissed: false,
+    pos: ACTIVE_POS.map((p) => ({ ...p })),
+    bomByPo: {
+      'PO #409': PO409_BOM.map((item) => ({ ...item })),
+    },
+    wastagePctByPo: { 'PO #409': 10 },
+    moqAllocatedToPo412: false,
+    switchInputs: { ...DEFAULT_SWITCH_INPUTS },
+    approvals: INITIAL_APPROVAL_DRAFTS.map((d) => ({ ...d })),
+    auditLog: INITIAL_AUDIT_LOG.map((l) => ({ ...l })),
+    ledgerRows: [],
+    toasts: [],
+    apiMode: 'offline',
+  };
+}
 
 type Action =
   | { type: 'SET_LANGUAGE'; payload: Language }
   | { type: 'TOGGLE_LANGUAGE' }
   | { type: 'SET_ROLE'; payload: UserRole }
+  | { type: 'SET_API_MODE'; payload: 'live' | 'offline' }
   | { type: 'TOGGLE_SIDEBAR' }
   | { type: 'SET_MOBILE_DRAWER'; payload: boolean }
   | { type: 'DISMISS_RECOMMENDED_BANNER' }
+  | { type: 'SET_WASTAGE_PCT'; payload: { poNumber: string; wastagePct: number } }
   | { type: 'UPDATE_SWITCH_INPUTS'; payload: Partial<SwitchInputs> }
   | { type: 'RESET_SWITCH_INPUTS' }
+  | { type: 'GENERATE_APPROVALS_FROM_SWITCH' }
+  | { type: 'MOQ_REALLOCATE'; payload: { bufferKg: number; targetPo: string } }
   | {
       type: 'UPDATE_APPROVAL_DRAFT';
       payload: { id: string; subject?: string; body?: string; status?: ApprovalStatus };
@@ -95,13 +136,41 @@ type Action =
   | { type: 'ADD_AUDIT_LOG'; payload: Omit<AuditLogEntry, 'id' | 'timestamp'> }
   | { type: 'ADD_LEDGER_ROW'; payload: Omit<LedgerEntry, 'id' | 'verifiedAt'> }
   | { type: 'ADD_TOAST'; payload: ToastMessage }
-  | { type: 'DISMISS_TOAST'; payload: string };
+  | { type: 'DISMISS_TOAST'; payload: string }
+  | { type: 'RESET_DEMO' };
 
 function nowStamp(): string {
   const d = new Date();
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
   const hh = String(d.getHours()).padStart(2, '0');
-  const mm = String(d.getMinutes()).padStart(2, '0');
-  return `2026-12-04 ${hh}:${mm}`;
+  const min = String(d.getMinutes()).padStart(2, '0');
+  return `${yyyy}-${mm}-${dd} ${hh}:${min}`;
+}
+
+function makeShortHash(seed: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < seed.length; i++) {
+    h ^= seed.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(16).padStart(8, '0') + Math.abs(seed.length * 9973).toString(16).slice(0, 8);
+}
+
+function makeId(prefix: string): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `${prefix}-${crypto.randomUUID().slice(0, 8)}`;
+  }
+  return `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+}
+
+function computePo409YarnDeficit(bom: BomItem[], wastagePct: number): { required: number; free: number; def: number } {
+  const yarn = bom.find((b) => b.isYarn);
+  if (!yarn || !yarn.gramsPerUnit) return { required: 2200, free: 800, def: 1400 };
+  const required = bomRequired(yarn.poQty, yarn.gramsPerUnit, wastagePct);
+  const free = Math.max(0, yarn.onHand - yarn.allocated);
+  return { required, free, def: deficit(required, free) };
 }
 
 function appReducer(state: AppState, action: Action): AppState {
@@ -111,58 +180,277 @@ function appReducer(state: AppState, action: Action): AppState {
     case 'TOGGLE_LANGUAGE':
       return { ...state, language: state.language === 'en' ? 'bn' : 'en' };
     case 'SET_ROLE':
-      return { ...state, role: action.payload };
+      return {
+        ...state,
+        role: action.payload,
+        buyerScope: action.payload === 'Buying House' ? BUYING_HOUSE_BUYER_SCOPE : null,
+      };
+    case 'SET_API_MODE':
+      return { ...state, apiMode: action.payload };
     case 'TOGGLE_SIDEBAR':
       return { ...state, sidebarCollapsed: !state.sidebarCollapsed };
     case 'SET_MOBILE_DRAWER':
       return { ...state, mobileDrawerOpen: action.payload };
     case 'DISMISS_RECOMMENDED_BANNER':
       return { ...state, recommendedBannerDismissed: true };
+
+    case 'SET_WASTAGE_PCT': {
+      const { poNumber, wastagePct } = action.payload;
+      const nextWastage = { ...state.wastagePctByPo, [poNumber]: wastagePct };
+      if (poNumber !== 'PO #409') {
+        return { ...state, wastagePctByPo: nextWastage };
+      }
+      const bom = state.bomByPo['PO #409'] ?? PO409_BOM;
+      const { required, free, def } = computePo409YarnDeficit(bom, wastagePct);
+      const readinessPct = Math.min(100, Math.round((free / Math.max(1, required)) * 100));
+      return {
+        ...state,
+        wastagePctByPo: nextWastage,
+        switchInputs: { ...state.switchInputs, deficitKg: def },
+        pos: state.pos.map((po) =>
+          po.poNumber === 'PO #409' ? { ...po, bomReadinessPct: readinessPct } : po
+        ),
+      };
+    }
+
     case 'UPDATE_SWITCH_INPUTS':
       return {
         ...state,
         switchInputs: { ...state.switchInputs, ...action.payload },
       };
-    case 'RESET_SWITCH_INPUTS':
-      return { ...state, switchInputs: DEFAULT_SWITCH_INPUTS };
-    case 'UPDATE_APPROVAL_DRAFT':
+
+    case 'RESET_SWITCH_INPUTS': {
+      const bom = state.bomByPo['PO #409'] ?? PO409_BOM;
+      const w = state.wastagePctByPo['PO #409'] ?? 10;
+      const { def } = computePo409YarnDeficit(bom, w);
+      return { ...state, switchInputs: { ...DEFAULT_SWITCH_INPUTS, deficitKg: def } };
+    }
+
+    case 'GENERATE_APPROVALS_FROM_SWITCH': {
+      const inp = state.switchInputs;
+      const effectiveAir = inp.partialAirFreight ? Math.round(inp.airFreightUsd * 0.5) : inp.airFreightUsd;
+      const net = switchNetSavings(effectiveAir, inp.millPremiumUsd, inp.udFeeUsd);
+      const feas = feasibility(inp.udDays, inp.daysToCutoff, inp.deficitKg, inp.moqKg);
+      const orderQty = Math.max(inp.deficitKg, inp.moqKg);
+      const co2 = co2eAvoided(inp.tonnes, inp.km);
+      const stamp = nowStamp();
+
+      const updatedApprovals = state.approvals.map((d) => {
+        if (d.status === 'Approved' || d.status === 'Rejected') return d;
+        if (d.id === 'apr-waiver') {
+          return {
+            ...d,
+            subject: `Mill Substitution Waiver Request — PO #409 (${inp.deficitKg.toLocaleString()} kg Combed Yarn)`,
+            body: `Dear Buyer-EU-07 Sourcing Team,
+
+To protect the Chattogram vessel cut-off in ${inp.daysToCutoff} days for PO #409 (10,000 T-shirts, 180 GSM), Gazipur Knit Ltd. requests formal mill-waiver confirmation under Master Agreement §4.1 to source the ${inp.deficitKg.toLocaleString()} kg 30s combed cotton yarn shortfall from pre-approved backup Mill C (Savar EPZ).
+
+- Quality spec: Identical 30s Combed Cotton, 180 GSM, OEKO-TEX Standard 100
+- Delivery timeline: UD cleared Day ${inp.udDays}, Mill C delivered Day ${feas.millDeliveryDay} vs Day ${inp.daysToCutoff} cut-off
+- Scope 3 carbon avoided: ${co2.toFixed(2)} tCO₂e (ocean freight preserved)
+
+Please confirm waiver approval so our compliance team can finalize the UD amendment.`,
+            financialSummary: `Protects ${formatCurrency(effectiveAir)} air-freight exposure; zero unit price change to buyer.`,
+            buyingHouseSummary: `Zero unit price change to buyer; vessel cut-off (${inp.daysToCutoff}d) protected.`,
+          };
+        }
+        if (d.id === 'apr-ud') {
+          return {
+            ...d,
+            body: `Commercial Compliance Filing Summary:
+
+- Master LC: LC-BD-EU07-8841 (Buyer-EU-07)
+- PO Reference: PO #409 (10,000 pcs 180 GSM T-Shirt)
+- Amendment: Reallocate ${orderQty.toLocaleString()} kg (${inp.deficitKg.toLocaleString()} kg deficit${feas.deadstockKg > 0 ? ` + ${feas.deadstockKg.toLocaleString()} kg MOQ buffer` : ''}) 30s Combed Cotton Yarn from Supplier B to Mill C (Savar EPZ)
+- Processing Window: ${inp.udDays} days (Mill C delivers Day ${feas.millDeliveryDay} vs Day ${inp.daysToCutoff} cut-off)
+- Statutory Fee: ${formatCurrency(inp.udFeeUsd)}`,
+            financialSummary: `UD amendment fee: ${formatCurrency(inp.udFeeUsd)} · Processing window: ${inp.udDays} days.`,
+          };
+        }
+        if (d.id === 'apr-po') {
+          return {
+            ...d,
+            subject: `Urgent Yarn PO #409-R — ${orderQty.toLocaleString()} kg 30s Combed Cotton`,
+            body: `Purchase Order Draft — Gazipur Knit Ltd.
+
+- Supplier: Mill C (Savar EPZ) — Buyer-Approved
+- Item: 30s Combed Cotton Yarn (180 GSM Spec)
+- Quantity: ${orderQty.toLocaleString()} kg (covers ${inp.deficitKg.toLocaleString()} kg PO #409 deficit; Mill C MOQ ${inp.moqKg.toLocaleString()} kg)
+- Mill Premium vs baseline: +${formatCurrency(inp.millPremiumUsd)} total lot
+- Delivery SLA: Day ${feas.millDeliveryDay} (48h post-UD confirmation) to Gazipur Knit Store A
+- Net factory savings vs air freight: ${formatCurrency(net)}`,
+            financialSummary: `Mill C premium +${formatCurrency(inp.millPremiumUsd)} + UD ${formatCurrency(inp.udFeeUsd)} vs ${formatCurrency(effectiveAir)} air freight = ${formatCurrency(net)} net savings.`,
+          };
+        }
+        return d;
+      });
+
+      const entry: AuditLogEntry = {
+        id: makeId('log'),
+        timestamp: stamp,
+        actorRole: state.role,
+        action: 'Drafts Regenerated',
+        target: `PO #409 Switch Package (${orderQty.toLocaleString()} kg · Net ${formatCurrency(net)})`,
+        entryHash: makeShortHash(`${stamp}|${state.role}|${orderQty}|${net}`),
+      };
       return {
         ...state,
-        approvals: state.approvals.map((draft) =>
-          draft.id === action.payload.id
-            ? {
-                ...draft,
-                ...(action.payload.subject !== undefined ? { subject: action.payload.subject } : {}),
-                ...(action.payload.body !== undefined ? { body: action.payload.body } : {}),
-                ...(action.payload.status !== undefined ? { status: action.payload.status } : {}),
-              }
-            : draft
-        ),
+        approvals: updatedApprovals,
+        auditLog: [entry, ...state.auditLog],
       };
-    case 'ADD_AUDIT_LOG':
+    }
+
+    case 'MOQ_REALLOCATE': {
+      const { bufferKg, targetPo } = action.payload;
+      if (state.moqAllocatedToPo412) return state;
+      const stamp = nowStamp();
+      const entry: AuditLogEntry = {
+        id: makeId('log'),
+        timestamp: stamp,
+        actorRole: state.role,
+        action: 'MOQ Buffer Reallocated',
+        target: `+${bufferKg} kg Mill C reserve allocated to ${targetPo} (zero deadstock)`,
+        entryHash: makeShortHash(`${stamp}|moq|${bufferKg}|${targetPo}`),
+      };
+      return {
+        ...state,
+        moqAllocatedToPo412: true,
+        pos: state.pos.map((po) =>
+          po.poNumber === targetPo
+            ? {
+                ...po,
+                bomReadinessPct: Math.min(100, po.bomReadinessPct + 14),
+                risk: 'warning' as const,
+                status: 'In Production' as const,
+              }
+            : po
+        ),
+        auditLog: [entry, ...state.auditLog],
+      };
+    }
+
+    case 'UPDATE_APPROVAL_DRAFT': {
+      const target = state.approvals.find((d) => d.id === action.payload.id);
+      if (!target) return state;
+      // Lock approved/rejected drafts against post-signoff tampering
+      if (target.status === 'Approved' || target.status === 'Rejected') {
+        return state;
+      }
+      const nextStatus = action.payload.status ?? target.status;
+      const lockedAt =
+        nextStatus === 'Approved' || nextStatus === 'Rejected' ? nowStamp() : target.lockedAt;
+
+      const nextApprovals = state.approvals.map((draft) =>
+        draft.id === action.payload.id
+          ? {
+              ...draft,
+              ...(action.payload.subject !== undefined ? { subject: action.payload.subject } : {}),
+              ...(action.payload.body !== undefined ? { body: action.payload.body } : {}),
+              status: nextStatus,
+              lockedAt,
+            }
+          : draft
+      );
+
+      // If Mill C PO #409-R is Approved by Factory MD, reflect mitigated air-freight risk on PO #409
+      const nextPos =
+        action.payload.id === 'apr-po' && nextStatus === 'Approved'
+          ? state.pos.map((po) =>
+              po.poNumber === 'PO #409'
+                ? {
+                    ...po,
+                    risk: 'healthy' as const,
+                    status: 'In Production' as const,
+                    airFreightRiskUsd: 0,
+                  }
+                : po
+            )
+          : state.pos;
+
+      return {
+        ...state,
+        approvals: nextApprovals,
+        pos: nextPos,
+      };
+    }
+
+    case 'ADD_AUDIT_LOG': {
+      const stamp = nowStamp();
+      const prevHash = state.auditLog[0]?.entryHash ?? 'genesis';
+      const entryHash = makeShortHash(`${prevHash}|${stamp}|${action.payload.actorRole}|${action.payload.action}|${action.payload.target}`);
       return {
         ...state,
         auditLog: [
           {
-            id: `log-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-            timestamp: nowStamp(),
+            id: makeId('log'),
+            timestamp: stamp,
+            entryHash,
             ...action.payload,
           },
           ...state.auditLog,
         ],
       };
-    case 'ADD_LEDGER_ROW':
+    }
+
+    case 'ADD_LEDGER_ROW': {
+      // Idempotency / replay guard: prevent duplicate challanNo commit
+      if (state.ledgerRows.some((r) => r.challanNo === action.payload.challanNo)) {
+        return state;
+      }
+      const stamp = nowStamp();
+      const newEntry: LedgerEntry = {
+        id: makeId('led'),
+        verifiedAt: stamp,
+        ...action.payload,
+      };
+
+      // Closed-loop update to PO #409 BOM, PO readiness, and Switch deficit
+      let nextBomByPo = state.bomByPo;
+      let nextPos = state.pos;
+      let nextSwitch = state.switchInputs;
+
+      if (action.payload.poRef === 'PO #409' && action.payload.unit === 'kg') {
+        const curBom = state.bomByPo['PO #409'] ?? PO409_BOM;
+        const updatedBom = curBom.map((item) =>
+          item.isYarn ? { ...item, onHand: item.onHand + action.payload.qty } : item
+        );
+        nextBomByPo = { ...state.bomByPo, 'PO #409': updatedBom };
+        const w = state.wastagePctByPo['PO #409'] ?? 10;
+        const { required, free, def } = computePo409YarnDeficit(updatedBom, w);
+        const readinessPct = Math.min(100, Math.round((free / Math.max(1, required)) * 100));
+        nextSwitch = { ...state.switchInputs, deficitKg: def };
+        nextPos = state.pos.map((po) =>
+          po.poNumber === 'PO #409'
+            ? {
+                ...po,
+                bomReadinessPct: readinessPct,
+                risk: (def === 0 ? 'healthy' : def <= 400 ? 'warning' : 'critical') as PurchaseOrder['risk'],
+                status: (def === 0 ? 'In Production' : po.status) as PurchaseOrder['status'],
+              }
+            : po
+        );
+      }
+
+      const prevHash = state.auditLog[0]?.entryHash ?? 'genesis';
+      const auditEntry: AuditLogEntry = {
+        id: makeId('log'),
+        timestamp: stamp,
+        actorRole: state.role,
+        action: 'Challan Committed',
+        target: `${action.payload.challanNo} (+${action.payload.qty.toLocaleString()} ${action.payload.unit} to ${action.payload.poRef})`,
+        entryHash: makeShortHash(`${prevHash}|${stamp}|${action.payload.challanNo}|${action.payload.qty}`),
+      };
+
       return {
         ...state,
-        ledgerRows: [
-          {
-            id: `led-${Date.now()}`,
-            verifiedAt: nowStamp(),
-            ...action.payload,
-          },
-          ...state.ledgerRows,
-        ],
+        bomByPo: nextBomByPo,
+        pos: nextPos,
+        switchInputs: nextSwitch,
+        ledgerRows: [newEntry, ...state.ledgerRows],
+        auditLog: [auditEntry, ...state.auditLog],
       };
+    }
+
     case 'ADD_TOAST':
       return {
         ...state,
@@ -173,6 +461,8 @@ function appReducer(state: AppState, action: Action): AppState {
         ...state,
         toasts: state.toasts.filter((t) => t.id !== action.payload),
       };
+    case 'RESET_DEMO':
+      return buildInitialState({ language: state.language, sidebarCollapsed: state.sidebarCollapsed });
     default:
       return state;
   }
@@ -183,16 +473,33 @@ interface AppContextValue {
   dispatch: React.Dispatch<Action>;
   t: TranslationDict;
   isBuyingHouse: boolean;
+  isFactoryMd: boolean;
   pushToast: (toast: Omit<ToastMessage, 'id'>) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
 
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [state, dispatch] = useReducer(appReducer, initialState);
+  const [state, dispatch] = useReducer(appReducer, undefined, () => buildInitialState());
+
+  // Sync <html lang="..."> and persist ONLY non-sensitive UI preferences
+  useEffect(() => {
+    document.documentElement.lang = state.language;
+    try {
+      window.localStorage.setItem(
+        UI_PREFS_KEY,
+        JSON.stringify({
+          language: state.language,
+          sidebarCollapsed: state.sidebarCollapsed,
+        })
+      );
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [state.language, state.sidebarCollapsed]);
 
   const pushToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
-    const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const id = makeId('toast');
     dispatch({ type: 'ADD_TOAST', payload: { ...toast, id } });
     window.setTimeout(() => {
       dispatch({ type: 'DISMISS_TOAST', payload: id });
@@ -201,9 +508,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const t = i18n[state.language];
   const isBuyingHouse = state.role === 'Buying House';
+  const isFactoryMd = state.role === 'Factory MD';
 
   return (
-    <AppContext.Provider value={{ state, dispatch, t, isBuyingHouse, pushToast }}>
+    <AppContext.Provider value={{ state, dispatch, t, isBuyingHouse, isFactoryMd, pushToast }}>
       {children}
     </AppContext.Provider>
   );

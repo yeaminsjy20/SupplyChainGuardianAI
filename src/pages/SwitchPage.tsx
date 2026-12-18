@@ -16,6 +16,7 @@ import {
   co2eAvoided,
   feasibility,
   formatCurrency,
+  safeNumber,
   switchNetSavings,
 } from '../lib/calc';
 import { Badge, Button, Card, LockedPanel, PrivacyValue } from '../components/ui';
@@ -34,17 +35,34 @@ export const SwitchPage: React.FC = () => {
   const co2Saved = co2eAvoided(inp.tonnes, inp.km);
 
   const recommendedSwitch = feas.feasible && netSavings > 0;
-  const millDeliveryDay = inp.udDays + 2;
+  const millDeliveryDay = feas.millDeliveryDay;
 
   const updateInput = (patch: Partial<typeof inp>) => {
-    dispatch({ type: 'UPDATE_SWITCH_INPUTS', payload: patch });
+    const sanitized: Partial<typeof inp> = {};
+    for (const [k, v] of Object.entries(patch)) {
+      if (typeof v === 'number') {
+        (sanitized as Record<string, unknown>)[k] = safeNumber(v, 0);
+      } else {
+        (sanitized as Record<string, unknown>)[k] = v;
+      }
+    }
+    dispatch({ type: 'UPDATE_SWITCH_INPUTS', payload: sanitized });
   };
 
   const handleGenerateApprovals = () => {
+    if (feas.missesCutoff) {
+      pushToast({
+        variant: 'error',
+        title: 'Gate Blocked: Switch Infeasible',
+        description: `Mill C delivers Day ${millDeliveryDay}, exceeding Day ${inp.daysToCutoff} Chattogram cut-off.`,
+      });
+      return;
+    }
+    dispatch({ type: 'GENERATE_APPROVALS_FROM_SWITCH' });
     pushToast({
       variant: 'success',
-      title: 'Approval drafts prepared for PO #409',
-      description: 'Buyer Mill-Waiver, UD Amendment, and Mill C PO #409-R ready for sign-off.',
+      title: 'Approval drafts synced from Switch Simulator',
+      description: 'Buyer Mill-Waiver, UD Amendment, and Mill C PO #409-R updated for sign-off.',
     });
     navigate('/approvals');
   };
@@ -80,13 +98,21 @@ export const SwitchPage: React.FC = () => {
 
           <h2 className="text-xl sm:text-2xl font-bold">
             {feas.missesCutoff ? (
-              'Switch infeasible: UD amendment misses vessel cut-off.'
+              'Switch infeasible: Mill C delivery misses Chattogram vessel cut-off.'
             ) : isBuyingHouse ? (
               'Mill C Reserve Switch Feasible — Protects Chattogram Vessel Cut-Off'
             ) : (
               <>
                 Projected Net Savings:{' '}
-                <span className={netSavings >= 0 ? 'text-teal-300 tabular-nums' : 'text-red-300'}>
+                <span
+                  className={
+                    recommendedSwitch
+                      ? 'text-teal-300 tabular-nums'
+                      : netSavings >= 0
+                      ? 'text-teal-800 tabular-nums'
+                      : 'text-red-700 tabular-nums'
+                  }
+                >
                   {formatCurrency(netSavings)}
                 </span>
               </>
@@ -95,8 +121,8 @@ export const SwitchPage: React.FC = () => {
 
           <p className={`text-xs ${feas.missesCutoff ? 'text-red-800' : recommendedSwitch ? 'text-slate-300' : 'text-amber-800'}`}>
             {feas.missesCutoff
-              ? `UD lead time (${inp.udDays} days) exceeds remaining days to Chattogram vessel cut-off (${inp.daysToCutoff} days).`
-              : `UD completes in ${inp.udDays}d, Mill C delivers within ${millDeliveryDay}d vs ${inp.daysToCutoff}d cut-off window.`}
+              ? `UD (${inp.udDays}d) + Mill delivery (2d) = Day ${millDeliveryDay}, exceeding Day ${inp.daysToCutoff} Chattogram cut-off. Verdict: ${feas.verdict} (${feas.directive}).`
+              : `UD completes Day ${inp.udDays}, Mill C delivers Day ${millDeliveryDay} vs Day ${inp.daysToCutoff} cut-off window. Verdict: ${feas.verdict}.`}
           </p>
         </div>
 
@@ -143,20 +169,45 @@ export const SwitchPage: React.FC = () => {
       {feas.belowMoq && (
         <div
           role="status"
-          className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex items-start gap-3 text-amber-950"
+          className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-amber-950"
         >
-          <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
-          <div>
-            <p className="text-sm font-bold">
-              Deadstock-Waste Warning: Deficit ({inp.deficitKg.toLocaleString()} kg) is below Mill C
-              MOQ ({inp.moqKg.toLocaleString()} kg)
-            </p>
-            <p className="text-xs mt-0.5">
-              Ordering at Mill C&apos;s {inp.moqKg.toLocaleString()} kg MOQ creates{' '}
-              <strong>{feas.deadstockKg.toLocaleString()} kg</strong> residual yarn buffer unless
-              allocated to PO #412 or PO #424.
-            </p>
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <div>
+              <p className="text-sm font-bold">
+                Deadstock-Waste Warning: Deficit ({inp.deficitKg.toLocaleString()} kg) is below Mill C
+                MOQ ({inp.moqKg.toLocaleString()} kg)
+              </p>
+              <p className="text-xs mt-0.5">
+                Ordering at Mill C&apos;s {inp.moqKg.toLocaleString()} kg MOQ creates{' '}
+                <strong>{feas.deadstockKg.toLocaleString()} kg</strong> residual yarn buffer unless
+                reallocated to PO #412.
+              </p>
+            </div>
           </div>
+          {!isBuyingHouse && (
+            <Button
+              size="sm"
+              variant={state.moqAllocatedToPo412 ? 'outline' : 'primary'}
+              disabled={state.moqAllocatedToPo412}
+              onClick={() => {
+                dispatch({
+                  type: 'MOQ_REALLOCATE',
+                  payload: { bufferKg: feas.deadstockKg, targetPo: 'PO #412' },
+                });
+                pushToast({
+                  variant: 'success',
+                  title: `Allocated ${feas.deadstockKg} kg buffer to PO #412`,
+                  description: 'Zero deadstock waste — PO #412 BOM readiness boosted and logged.',
+                });
+              }}
+              className="shrink-0"
+            >
+              {state.moqAllocatedToPo412
+                ? 'Allocated to PO #412'
+                : `Allocate ${feas.deadstockKg} kg to PO #412`}
+            </Button>
+          )}
         </div>
       )}
 
@@ -260,7 +311,7 @@ export const SwitchPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div>
             <h3 className="text-sm font-bold text-slate-900">
-              Interactive Switch Parameters (Live Math via <code>calc.ts</code>)
+              Interactive Switch Parameters (Live Feasibility &amp; Cost Simulator)
             </h3>
             <p className="text-xs text-slate-500">
               Adjust any parameter to test UD cut-off gates, MOQ deadstock warnings, and net savings

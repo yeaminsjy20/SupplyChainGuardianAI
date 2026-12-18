@@ -1,4 +1,9 @@
-export type ApprovalStatus = 'Pending' | 'Approved' | 'Rejected' | 'Changes Requested';
+export type ApprovalStatus =
+  | 'Pending'
+  | 'Submitted for MD'
+  | 'Approved'
+  | 'Rejected'
+  | 'Changes Requested';
 
 export interface ApprovalDraft {
   id: string;
@@ -11,7 +16,10 @@ export interface ApprovalDraft {
   subject: string;
   body: string;
   financialSummary: string;
+  buyingHouseSummary: string;
   requiresPriceMasking: boolean;
+  requiresMdApproval: boolean;
+  lockedAt?: string;
 }
 
 export interface AuditLogEntry {
@@ -20,6 +28,7 @@ export interface AuditLogEntry {
   actorRole: string;
   action: string;
   target: string;
+  entryHash?: string;
 }
 
 export const INITIAL_APPROVAL_DRAFTS: ApprovalDraft[] = [
@@ -41,7 +50,9 @@ To protect the Chattogram vessel cut-off in 9 days for PO #409 (10,000 T-shirts,
 
 Please confirm waiver approval so our compliance team can finalize the UD amendment.`,
     financialSummary: 'Protects $28,000 air-freight exposure; zero unit price change to buyer.',
+    buyingHouseSummary: 'Zero unit price change to buyer; vessel cut-off protected.',
     requiresPriceMasking: false,
+    requiresMdApproval: false,
   },
   {
     id: 'apr-ud',
@@ -60,7 +71,9 @@ Please confirm waiver approval so our compliance team can finalize the UD amendm
 - Processing Window: 2 days (completes 7 days ahead of Chattogram vessel cut-off)
 - Statutory Fee: $350`,
     financialSummary: 'UD amendment fee: $350 · Processing window: 2 days.',
+    buyingHouseSummary: 'Hidden by factory privacy policy.',
     requiresPriceMasking: true,
+    requiresMdApproval: true,
   },
   {
     id: 'apr-po',
@@ -80,7 +93,9 @@ Please confirm waiver approval so our compliance team can finalize the UD amendm
 - Delivery SLA: 48 hours post-UD confirmation to Gazipur Knit Store A
 - Net factory savings vs air freight: $25,800`,
     financialSummary: 'Mill C premium +$1,850 + UD $350 vs $28,000 air freight = $25,800 net savings.',
+    buyingHouseSummary: 'Hidden by factory privacy policy.',
     requiresPriceMasking: true,
+    requiresMdApproval: true,
   },
 ];
 
@@ -91,5 +106,6 @@ export const INITIAL_AUDIT_LOG: AuditLogEntry[] = [
     actorRole: 'System (Simulator)',
     action: 'Drafts generated',
     target: 'PO #409 Mill C Switch Package (3 drafts queued for human sign-off)',
+    entryHash: '9f86d081884c7d65',
   },
 ];

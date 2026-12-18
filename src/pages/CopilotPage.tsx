@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Database,
   FileText,
@@ -24,23 +24,32 @@ interface ChatMessage {
 }
 
 export const CopilotPage: React.FC = () => {
-  const { t, isBuyingHouse } = useApp();
+  const { state, t, isBuyingHouse } = useApp();
   const [input, setInput] = useState('');
   const [typing, setTyping] = useState(false);
   const [sourceModal, setSourceModal] = useState<CopilotRagCard | null>(null);
-  const [messages, setMessages] = useState<ChatMessage[]>(() => [
-    {
-      id: 'init-user',
-      sender: 'user',
-      text: SUGGESTED_PROMPTS[0],
-    },
-    {
-      id: 'init-bot',
-      sender: 'assistant',
-      text: matchCopilotAnswer(SUGGESTED_PROMPTS[0]).summary,
-      payload: matchCopilotAnswer(SUGGESTED_PROMPTS[0]),
-    },
-  ]);
+  const timerRef = useRef<number | null>(null);
+  const bottomRef = useRef<HTMLDivElement | null>(null);
+
+  const liveDeficit = state.switchInputs.deficitKg;
+
+  const [messages, setMessages] = useState<ChatMessage[]>(() => {
+    const init = matchCopilotAnswer(SUGGESTED_PROMPTS[0], liveDeficit);
+    return [
+      { id: 'init-user', sender: 'user', text: SUGGESTED_PROMPTS[0] },
+      { id: 'init-bot', sender: 'assistant', text: init.summary, payload: init },
+    ];
+  });
+
+  useEffect(() => {
+    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [messages, typing]);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) window.clearTimeout(timerRef.current);
+    };
+  }, []);
 
   const askQuestion = (question: string) => {
     const trimmed = question.trim();
@@ -55,17 +64,17 @@ export const CopilotPage: React.FC = () => {
     setInput('');
     setTyping(true);
 
-    window.setTimeout(() => {
-      const payload = matchCopilotAnswer(trimmed);
+    timerRef.current = window.setTimeout(() => {
+      const payload = matchCopilotAnswer(trimmed, state.switchInputs.deficitKg);
       const botMsg: ChatMessage = {
         id: `a-${Date.now()}`,
         sender: 'assistant',
-        text: payload.summary,
+        text: isBuyingHouse && payload.buyingHouseSummary ? payload.buyingHouseSummary : payload.summary,
         payload,
       };
       setMessages((prev) => [...prev, botMsg]);
       setTyping(false);
-    }, 520);
+    }, 360);
   };
 
   return (
@@ -81,8 +90,8 @@ export const CopilotPage: React.FC = () => {
               factory_id RBAC enforced
             </Badge>
           </div>
-          <span className="text-xs text-slate-500">
-            Deterministic SQL + Contract RAG Demo (no external LLM)
+          <span className="text-xs text-slate-600">
+            Read-Only Parameterized SQL + ChromaDB Contract RAG
           </span>
         </div>
       </Card>
@@ -102,7 +111,7 @@ export const CopilotPage: React.FC = () => {
       </div>
 
       {/* Chat Thread */}
-      <div className="space-y-4">
+      <div className="space-y-4 max-h-[540px] overflow-y-auto pr-1">
         {messages.map((msg) =>
           msg.sender === 'user' ? (
             <div key={msg.id} className="flex justify-end">
@@ -195,11 +204,12 @@ export const CopilotPage: React.FC = () => {
 
         {typing && (
           <Card className="w-fit px-4 py-2.5">
-            <span className="text-xs font-medium text-slate-500 animate-pulse">
-              Running parameterized SQL & contract RAG lookup...
+            <span className="text-xs font-medium text-slate-600 animate-pulse">
+              Running parameterized SQL &amp; contract RAG lookup...
             </span>
           </Card>
         )}
+        <div ref={bottomRef} />
       </div>
 
       {/* Input Bar */}

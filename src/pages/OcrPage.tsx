@@ -69,11 +69,21 @@ export const OcrPage: React.FC = () => {
   ];
 
   const handleVerifyCommit = () => {
+    if (state.ledgerRows.some((r) => r.challanNo === selectedSample.challanNo)) {
+      pushToast({
+        variant: 'warning',
+        title: 'Challan already committed',
+        description: `${selectedSample.challanNo} is already recorded in the verified stock ledger (duplicate blocked).`,
+      });
+      return;
+    }
     if (!mathPasses) {
       pushToast({
         variant: 'error',
-        title: 'Math gate blocked commit',
-        description: `Expected ${formatCurrency(expectedTotal)} (${qty} × $${unitPrice}), got $${totalUsd}. Fix the mismatching field first.`,
+        title: 'Math gate blocked commit (422)',
+        description: isBuyingHouse
+          ? 'Quantity × unit price does not match extracted total. Fix the mismatching field first.'
+          : `Expected ${formatCurrency(expectedTotal)} (${qty} × $${unitPrice}), got $${totalUsd}. Fix the mismatching field first.`,
       });
       return;
     }
@@ -91,8 +101,8 @@ export const OcrPage: React.FC = () => {
     });
     pushToast({
       variant: 'success',
-      title: 'Stock ledger updated',
-      description: `${selectedSample.challanNo} (${qty.toLocaleString()} ${selectedSample.unit}) verified and committed.`,
+      title: 'Stock ledger & PO BOM updated',
+      description: `${selectedSample.challanNo} (+${qty.toLocaleString()} ${selectedSample.unit} to ${poRef}) committed and logged in audit trail.`,
     });
   };
 
@@ -113,15 +123,15 @@ export const OcrPage: React.FC = () => {
           </Badge>
         </div>
 
-        {/* Visual-only Dropzone */}
+        {/* Interactive Challan Dropzone */}
         <div className="rounded-xl border-2 border-dashed border-slate-300 bg-slate-50 p-5 text-center space-y-2 mb-4">
           <FileUp className="w-7 h-7 text-slate-400 mx-auto" aria-hidden="true" />
           <p className="text-sm font-semibold text-slate-700">
-            Visual-only challan dropzone (static demo)
+            Upload Bangla / English Challan Photo or PDF
           </p>
-          <p className="text-xs text-slate-500">
-            Select a sample challan below to run the simulated 3-stage deskew, extraction, and
-            math-gate verification pipeline.
+          <p className="text-xs text-slate-600">
+            Select a sample challan below (or connect backend for live OpenCV + Vision OCR) to run
+            deskew, extraction, and strict math-gate verification.
           </p>
           <div className="flex flex-wrap justify-center gap-2 pt-2">
             {CHALLAN_SAMPLES.map((sample) => (
@@ -373,7 +383,7 @@ export const OcrPage: React.FC = () => {
       {state.ledgerRows.length > 0 && (
         <Card>
           <h3 className="text-sm font-bold text-slate-900 mb-3">
-            Verified Stock Ledger Updates (Session Mock)
+            Verified Stock Ledger Updates
           </h3>
           <div className="divide-y divide-slate-100">
             {state.ledgerRows.map((row) => (

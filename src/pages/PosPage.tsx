@@ -1,7 +1,7 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Filter, RotateCcw, ArrowRight } from 'lucide-react';
-import { ACTIVE_POS, type PurchaseOrder, type POStatus, type RiskLevel } from '../data/pos';
+import { type PurchaseOrder, type POStatus, type RiskLevel } from '../data/pos';
 import { PO409_BOM } from '../data/bom';
 import { useApp } from '../context/AppContext';
 import { bomRequired, deficit, formatCurrency } from '../lib/calc';
@@ -34,7 +34,7 @@ function parseRiskParam(param: string | null): RiskFilterValue {
 }
 
 export const PosPage: React.FC = () => {
-  const { t, isBuyingHouse } = useApp();
+  const { state, t, isBuyingHouse } = useApp();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
 
@@ -42,20 +42,31 @@ export const PosPage: React.FC = () => {
   const [riskFilter, setRiskFilter] = useState<RiskFilterValue>(() =>
     parseRiskParam(searchParams.get('risk'))
   );
+  const [buyerFilter, setBuyerFilter] = useState<string>('ALL');
+  const [query, setQuery] = useState(() => searchParams.get('q') ?? '');
 
   useEffect(() => {
     setRiskFilter(parseRiskParam(searchParams.get('risk')));
+    const qParam = searchParams.get('q');
+    if (qParam !== null) setQuery(qParam);
   }, [searchParams]);
-  const [buyerFilter, setBuyerFilter] = useState<string>('ALL');
-  const [query, setQuery] = useState('');
+
+  const scopedPos = useMemo(
+    () =>
+      isBuyingHouse
+        ? state.pos.filter((p) => p.buyerCode === state.buyerScope)
+        : state.pos,
+    [isBuyingHouse, state.pos, state.buyerScope]
+  );
+
   const [sortKey, setSortKey] = useState<SortKey>('risk');
   const [sortDir, setSortDir] = useState<'asc' | 'desc'>('desc');
   const [selectedPo, setSelectedPo] = useState<PurchaseOrder | null>(null);
   const [drawerTab, setDrawerTab] = useState<'summary' | 'bom'>('summary');
 
   const buyers = useMemo(
-    () => Array.from(new Set(ACTIVE_POS.map((p) => p.buyerCode))).sort(),
-    []
+    () => Array.from(new Set(scopedPos.map((p) => p.buyerCode))).sort(),
+    [scopedPos]
   );
   const statuses: POStatus[] = [
     'At Risk',
@@ -66,7 +77,7 @@ export const PosPage: React.FC = () => {
   ];
 
   const filtered = useMemo(() => {
-    return ACTIVE_POS.filter((po) => {
+    return scopedPos.filter((po) => {
       if (statusFilter !== 'ALL' && po.status !== statusFilter) return false;
       if (riskFilter === 'high' && po.risk !== 'critical') return false;
       if (riskFilter !== 'ALL' && riskFilter !== 'high' && po.risk !== riskFilter) return false;
@@ -92,7 +103,7 @@ export const PosPage: React.FC = () => {
       }
       return sortDir === 'asc' ? cmp : -cmp;
     });
-  }, [statusFilter, riskFilter, buyerFilter, query, sortKey, sortDir]);
+  }, [scopedPos, statusFilter, riskFilter, buyerFilter, query, sortKey, sortDir]);
 
   const handleSort = (key: string) => {
     const k = key as SortKey;
@@ -271,7 +282,7 @@ export const PosPage: React.FC = () => {
           </Button>
 
           <span className="ml-auto text-xs font-medium text-slate-500">
-            Showing {filtered.length} of {ACTIVE_POS.length} POs
+            Showing {filtered.length} of {scopedPos.length} POs
           </span>
         </div>
       </Card>
@@ -377,15 +388,17 @@ export const PosPage: React.FC = () => {
                       Simulate Mill C Switch
                     </Button>
                   )}
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      setSelectedPo(null);
-                      navigate('/bom');
-                    }}
-                  >
-                    Open PO #409 BOM
-                  </Button>
+                  {state.role === 'Merchandiser' && (
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        setSelectedPo(null);
+                        navigate('/bom');
+                      }}
+                    >
+                      Open {selectedPo.poNumber} BOM
+                    </Button>
+                  )}
                 </div>
               </div>
             ) : (

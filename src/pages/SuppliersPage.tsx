@@ -95,6 +95,8 @@ export const SuppliersPage: React.FC = () => {
               <div className="h-16 w-full">
                 <ResponsiveContainer width="100%" height="100%">
                   <LineChart data={sup.sparkline}>
+                    <YAxis domain={[0, 100]} hide />
+                    <XAxis dataKey="wk" hide />
                     <Tooltip formatter={(v: number) => `${v}%`} />
                     <Line
                       type="monotone"

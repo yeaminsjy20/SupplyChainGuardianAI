@@ -1,0 +1,167 @@
+from datetime import datetime, timezone
+from sqlalchemy import (
+    Boolean,
+    Column,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import DeclarativeBase
+
+
+class Base(DeclarativeBase):
+    pass
+
+
+class TenantScopedMixin:
+    """Marker mixin for tables enforced by automatic factory_id ORM hook + Postgres RLS."""
+
+    factory_id = Column(String(64), nullable=False, index=True)
+
+
+class Factory(Base):
+    __tablename__ = "factories"
+
+    id = Column(String(64), primary_key=True)
+    name = Column(String(160), nullable=False)
+    epz_zone = Column(String(80), nullable=False)
+    bgmea_reg_no = Column(String(80), nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class Supplier(TenantScopedMixin, Base):
+    __tablename__ = "suppliers"
+
+    id = Column(String(64), primary_key=True)
+    global_supplier_key = Column(String(64), nullable=False, index=True)
+    name = Column(String(160), nullable=False)
+    location = Column(String(80), nullable=False)
+    specialty = Column(String(160), nullable=False)
+    buyer_approved = Column(Boolean, default=True, nullable=False)
+    ud_lead_time_days = Column(Integer, default=2, nullable=False)
+    moq_kg = Column(Integer, default=1500, nullable=False)
+    monthly_capacity_kg = Column(Integer, default=20000, nullable=False)
+    active_days = Column(Integer, default=180, nullable=False)
+
+
+class PurchaseOrder(TenantScopedMixin, Base):
+    __tablename__ = "purchase_orders"
+
+    id = Column(String(64), primary_key=True)
+    po_number = Column(String(32), nullable=False, index=True)
+    buyer_code = Column(String(64), nullable=False, index=True)
+    supplier_name = Column(String(160), nullable=False)
+    style = Column(String(160), nullable=False)
+    qty = Column(Integer, nullable=False)
+    etd = Column(String(32), nullable=False)
+    days_to_cutoff = Column(Integer, nullable=False)
+    vessel_name = Column(String(120), nullable=False)
+    bom_readiness_pct = Column(Integer, nullable=False, default=100)
+    status = Column(String(48), nullable=False)
+    risk = Column(String(24), nullable=False)
+    air_freight_risk_usd = Column(Float, nullable=False, default=0.0)
+    unit_price_usd = Column(Float, nullable=False, default=0.0)
+    cm_cost_usd = Column(Float, nullable=False, default=0.0)
+    lc_reference = Column(String(64), nullable=False, default="LC-BD-EU07-8841")
+    lc_expiry_date = Column(String(32), nullable=False, default="2026-12-23")
+    notes = Column(Text, nullable=False, default="")
+
+
+class BomItem(TenantScopedMixin, Base):
+    __tablename__ = "bom_items"
+
+    id = Column(String(64), primary_key=True)
+    po_number = Column(String(32), nullable=False, index=True)
+    material = Column(String(160), nullable=False)
+    spec = Column(String(160), nullable=False)
+    unit = Column(String(16), nullable=False)
+    is_yarn = Column(Boolean, default=False, nullable=False)
+    po_qty = Column(Integer, nullable=False)
+    grams_per_unit = Column(Integer, nullable=True)
+    wastage_pct = Column(Float, nullable=False, default=10.0)
+    fixed_required = Column(Integer, nullable=True)
+    on_hand = Column(Integer, nullable=False, default=0)
+    allocated = Column(Integer, nullable=False, default=0)
+    unit_price_usd = Column(Float, nullable=False, default=0.0)
+    cm_impact_usd = Column(Float, nullable=False, default=0.0)
+
+
+class ChallanUpload(TenantScopedMixin, Base):
+    __tablename__ = "challan_uploads"
+    __table_args__ = (UniqueConstraint("factory_id", "challan_no", name="uq_factory_challan_no"),)
+
+    id = Column(String(64), primary_key=True)
+    challan_no = Column(String(64), nullable=False)
+    po_number = Column(String(32), nullable=False)
+    supplier_name = Column(String(160), nullable=False)
+    material = Column(String(160), nullable=False)
+    unit = Column(String(16), nullable=False, default="kg")
+    extracted_qty = Column(Float, nullable=False)
+    extracted_unit_price_usd = Column(Float, nullable=False)
+    extracted_total_usd = Column(Float, nullable=False)
+    math_gate_passed = Column(Boolean, nullable=False, default=False)
+    status = Column(String(32), nullable=False, default="pending_review")
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class StockLedgerEvent(TenantScopedMixin, Base):
+    __tablename__ = "stock_ledger_events"
+
+    id = Column(String(64), primary_key=True)
+    challan_id = Column(String(64), ForeignKey("challan_uploads.id"), nullable=True)
+    po_number = Column(String(32), nullable=False)
+    event_type = Column(String(48), nullable=False)
+    delta_qty = Column(Float, nullable=False)
+    unit = Column(String(16), nullable=False, default="kg")
+    total_usd = Column(Float, nullable=False, default=0.0)
+    actor_role = Column(String(48), nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class SupplierDelivery(TenantScopedMixin, Base):
+    __tablename__ = "supplier_deliveries"
+
+    id = Column(String(64), primary_key=True)
+    supplier_id = Column(String(64), nullable=False, index=True)
+    global_supplier_key = Column(String(64), nullable=False, index=True)
+    lead_time_variance = Column(Float, nullable=False)
+    recent_lateness_6 = Column(Float, nullable=False)
+    po_load_ratio = Column(Float, nullable=False)
+    monsoon_peak = Column(Integer, nullable=False)
+    is_late = Column(Integer, nullable=False)  # 0 or 1
+    delay_days = Column(Integer, nullable=False, default=0)
+
+
+class ApprovalDraftRecord(TenantScopedMixin, Base):
+    __tablename__ = "approval_drafts"
+
+    id = Column(String(64), primary_key=True)
+    title = Column(String(160), nullable=False)
+    category = Column(String(64), nullable=False)
+    po_number = Column(String(32), nullable=False)
+    buyer_code = Column(String(64), nullable=False)
+    recipient = Column(String(160), nullable=False)
+    status = Column(String(32), nullable=False, default="Pending")
+    subject = Column(String(255), nullable=False)
+    body = Column(Text, nullable=False)
+    financial_summary = Column(String(255), nullable=False)
+    requires_price_masking = Column(Boolean, nullable=False, default=True)
+    requires_md_approval = Column(Boolean, nullable=False, default=True)
+    locked_at = Column(String(32), nullable=True)
+
+
+class AuditLogRecord(TenantScopedMixin, Base):
+    __tablename__ = "audit_logs"
+
+    id = Column(String(64), primary_key=True)
+    actor_user_id = Column(String(64), nullable=False)
+    actor_role = Column(String(48), nullable=False)
+    action = Column(String(64), nullable=False)
+    target = Column(String(255), nullable=False)
+    prev_hash = Column(String(64), nullable=False)
+    entry_hash = Column(String(64), nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))

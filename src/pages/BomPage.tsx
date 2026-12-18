@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AlertTriangle, ArrowRight, Layers, SlidersHorizontal } from 'lucide-react';
+import { AlertTriangle, ArrowRight, FileSpreadsheet, Layers, SlidersHorizontal } from 'lucide-react';
 import { PO409_BOM } from '../data/bom';
 import { bomRequired, deficit } from '../lib/calc';
 import { useApp } from '../context/AppContext';
@@ -22,15 +22,22 @@ interface ComputedBomRow {
 }
 
 export const BomPage: React.FC = () => {
-  const { t, isBuyingHouse } = useApp();
+  const { state, dispatch, t, isBuyingHouse } = useApp();
   const navigate = useNavigate();
-  const [wastagePct, setWastagePct] = useState<number>(10);
+  const [showExcelDiff, setShowExcelDiff] = useState(true);
 
-  const rows: ComputedBomRow[] = PO409_BOM.map((item) => {
+  const wastagePct = state.wastagePctByPo['PO #409'] ?? 10;
+  const bomItems = state.bomByPo['PO #409'] ?? PO409_BOM;
+
+  const setWastagePct = (val: number) => {
+    dispatch({ type: 'SET_WASTAGE_PCT', payload: { poNumber: 'PO #409', wastagePct: val } });
+  };
+
+  const rows: ComputedBomRow[] = bomItems.map((item) => {
     const required =
       item.isYarn && item.gramsPerUnit
         ? bomRequired(item.poQty, item.gramsPerUnit, wastagePct)
-        : Math.round(item.poQty * (1 + Math.max(0, wastagePct - 8) / 100));
+        : item.fixedRequired ?? Math.round(item.poQty * (1 + item.defaultWastagePct / 100));
     const free = Math.max(0, item.onHand - item.allocated);
     const deficitVal = deficit(required, free);
     return {
@@ -50,6 +57,8 @@ export const BomPage: React.FC = () => {
   });
 
   const yarnRow = rows[0];
+  const excelClaimedKg = 2200;
+  const unloggedGapKg = Math.max(0, excelClaimedKg - yarnRow.onHand);
 
   const columns: ColumnDef<ComputedBomRow>[] = [
     {
@@ -154,42 +163,87 @@ export const BomPage: React.FC = () => {
             <h2 className="text-lg font-bold text-slate-900">
               10,000 T-Shirts · 180 GSM Combed Cotton · Vessel Cut-off in 9 Days
             </h2>
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-slate-600">
               Base yarn consumption 200 g/shirt + {wastagePct}% wastage (~
               {Math.round(200 * (1 + wastagePct / 100))} g/shirt). Required:{' '}
               <strong>{yarnRow.required.toLocaleString()} kg</strong> · Free:{' '}
               <strong>{yarnRow.free.toLocaleString()} kg</strong> · Deficit:{' '}
-              <strong className="text-red-600">{yarnRow.deficitVal.toLocaleString()} kg</strong>.
+              <strong className={yarnRow.deficitVal > 0 ? 'text-red-600' : 'text-green-600'}>
+                {yarnRow.deficitVal.toLocaleString()} kg
+              </strong>
+              .
             </p>
           </div>
-          <Button
-            onClick={() => navigate('/switch')}
-            icon={<ArrowRight className="w-4 h-4" />}
-            className="shrink-0"
-          >
-            Resolve Deficit in Switch Simulator
-          </Button>
+          <div className="flex flex-wrap gap-2 shrink-0">
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setShowExcelDiff((v) => !v)}
+              icon={<FileSpreadsheet className="w-4 h-4" />}
+            >
+              {showExcelDiff ? 'Hide Excel Diff' : 'Compare Factory Excel'}
+            </Button>
+            <Button
+              onClick={() => navigate('/switch')}
+              icon={<ArrowRight className="w-4 h-4" />}
+            >
+              Resolve Deficit in Switch Simulator
+            </Button>
+          </div>
         </div>
       </Card>
 
-      {/* Required Callout */}
-      <div
-        role="note"
-        className="rounded-xl border border-amber-300 bg-amber-50 p-4 flex items-start gap-3 text-amber-950"
-      >
-        <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
-        <div className="space-y-1">
-          <p className="text-sm font-bold">
-            Excel stock looked fine. Unlogged paper challans hid an 800 kg true balance.
-          </p>
-          <p className="text-xs text-amber-900">
-            Floor ledger reconciliation showed 1,400 kg physical on-hand with 600 kg already
-            allocated to PO #403—leaving only 800 kg free for PO #409.
-          </p>
+      {/* Excel vs Floor Reality Reconciliation Diff */}
+      {showExcelDiff && (
+        <div
+          role="note"
+          className="rounded-xl border border-amber-300 bg-amber-50 p-4 space-y-3 text-amber-950"
+        >
+          <div className="flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="space-y-1">
+              <p className="text-sm font-bold">
+                Excel vs. Floor Reality: Unlogged paper challans hid the true free balance.
+              </p>
+              <p className="text-xs text-amber-900">
+                Stale Excel showed {excelClaimedKg.toLocaleString()} kg covered, while verified
+                floor challans show {yarnRow.onHand.toLocaleString()} kg physical on-hand minus{' '}
+                {yarnRow.allocated.toLocaleString()} kg committed to PO #403 ={' '}
+                <strong>{yarnRow.free.toLocaleString()} kg free</strong>.
+              </p>
+            </div>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+            <div className="rounded-lg bg-white/90 border border-amber-200 p-3">
+              <div className="text-slate-600 font-medium">Factory Excel Claimed</div>
+              <div className="text-base font-bold text-slate-900 tabular-nums mt-0.5">
+                {excelClaimedKg.toLocaleString()} kg
+              </div>
+              <div className="text-[11px] text-slate-500">0 kg deficit (stale sheet)</div>
+            </div>
+            <div className="rounded-lg bg-white/90 border border-amber-200 p-3">
+              <div className="text-slate-600 font-medium">Verified Floor Challans</div>
+              <div className="text-base font-bold text-amber-800 tabular-nums mt-0.5">
+                {yarnRow.onHand.toLocaleString()} kg
+              </div>
+              <div className="text-[11px] text-amber-800">
+                {unloggedGapKg > 0 ? `-${unloggedGapKg.toLocaleString()} kg unlogged gap` : 'Synced with challan OCR'}
+              </div>
+            </div>
+            <div className="rounded-lg bg-white/90 border border-red-200 p-3">
+              <div className="text-slate-600 font-medium">True Free vs. Required</div>
+              <div className="text-base font-bold text-red-700 tabular-nums mt-0.5">
+                {yarnRow.free.toLocaleString()} kg / {yarnRow.required.toLocaleString()} kg
+              </div>
+              <div className="text-[11px] text-red-700 font-semibold">
+                Live Deficit: {yarnRow.deficitVal.toLocaleString()} kg
+              </div>
+            </div>
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Live Wastage % Slider */}
+      {/* Live Wastage % Slider (synced with Switch Optimizer) */}
       <Card>
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-2.5">
@@ -198,16 +252,15 @@ export const BomPage: React.FC = () => {
             </div>
             <div>
               <label htmlFor="wastage-slider" className="text-sm font-bold text-slate-900 block">
-                Knitting & Cutting Wastage Allowance: {wastagePct}%
+                Knitting &amp; Cutting Wastage Allowance: {wastagePct}%
               </label>
-              <p className="text-xs text-slate-500">
-                Adjust slider to recalculate required yarn and live deficit via{' '}
-                <code>bomRequired()</code>
+              <p className="text-xs text-slate-600">
+                Adjust slider to recalculate required yarn and sync live deficit to Switch Simulator
               </p>
             </div>
           </div>
           <div className="flex items-center gap-3 w-full sm:w-72">
-            <span className="text-xs text-slate-500 tabular-nums">5%</span>
+            <span className="text-xs text-slate-600 tabular-nums">5%</span>
             <input
               id="wastage-slider"
               type="range"
@@ -218,7 +271,7 @@ export const BomPage: React.FC = () => {
               onChange={(e) => setWastagePct(Number(e.target.value))}
               className="flex-1 accent-teal-600 cursor-pointer"
             />
-            <span className="text-xs text-slate-500 tabular-nums">20%</span>
+            <span className="text-xs text-slate-600 tabular-nums">20%</span>
             <Button size="sm" variant="ghost" onClick={() => setWastagePct(10)}>
               10%
             </Button>

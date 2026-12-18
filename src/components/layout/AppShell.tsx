@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Building2,
   Menu,
+  RotateCcw,
   Search,
   ShieldAlert,
   Sparkles,
@@ -16,18 +17,38 @@ import {
 import { motion, AnimatePresence } from 'framer-motion';
 import { useApp } from '../../context/AppContext';
 import { NAV_ITEMS } from './navConfig';
-import { BELL_NOTIFICATIONS } from '../../data/alerts';
+import { CRITICAL_ALERTS } from '../../data/alerts';
 import { Badge, RiskChip, Toast } from '../ui';
 import type { UserRole } from '../../i18n';
+import { checkBackendHealth, demoSwitchRole } from '../../api/client';
 
 const ROLES: UserRole[] = ['Merchandiser', 'Factory MD', 'Buying House'];
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { state, dispatch, t } = useApp();
+  const { state, dispatch, t, isBuyingHouse, pushToast } = useApp();
   const navigate = useNavigate();
   const location = useLocation();
   const [bellOpen, setBellOpen] = useState(false);
+  const [searchText, setSearchText] = useState('');
   const bellRef = useRef<HTMLDivElement>(null);
+
+  const visibleAlerts = CRITICAL_ALERTS.filter((a) =>
+    isBuyingHouse ? a.buyerCode === state.buyerScope : true
+  ).slice(0, 3);
+
+  useEffect(() => {
+    let active = true;
+    checkBackendHealth().then((ok) => {
+      if (!active) return;
+      dispatch({ type: 'SET_API_MODE', payload: ok ? 'live' : 'offline' });
+      if (ok) {
+        void demoSwitchRole(state.role);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [dispatch, state.role]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -35,8 +56,15 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         setBellOpen(false);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setBellOpen(false);
+    };
     document.addEventListener('mousedown', onDocClick);
-    return () => document.removeEventListener('mousedown', onDocClick);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDocClick);
+      document.removeEventListener('keydown', onKey);
+    };
   }, []);
 
   // Close mobile drawer on route change
@@ -247,28 +275,54 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
             {/* Right cluster */}
             <div className="flex items-center gap-2 flex-wrap">
-              {/* Visual-only search */}
-              <div className="relative hidden lg:block">
+              {/* Live PO / Buyer / Mill Search */}
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  const q = searchText.trim();
+                  navigate(q ? `/pos?q=${encodeURIComponent(q)}` : '/pos');
+                }}
+                className="relative hidden lg:block"
+              >
                 <Search
                   className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2"
                   aria-hidden="true"
                 />
                 <input
                   type="search"
-                  readOnly
+                  value={searchText}
+                  onChange={(e) => setSearchText(e.target.value)}
                   aria-label={t.searchPlaceholder}
                   placeholder={t.searchPlaceholder}
-                  onClick={() => navigate('/pos')}
-                  className="pl-9 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-slate-50 text-slate-600 w-56 cursor-pointer focus:bg-white"
+                  className="pl-9 pr-3 py-1.5 text-xs rounded-lg border border-slate-200 bg-slate-50 text-slate-800 w-56 focus:bg-white focus:outline-none focus:ring-2 focus:ring-teal-500"
                 />
-              </div>
+              </form>
 
-              {/* Persistent Simulated Demo Data badge */}
+              {/* Reset Demo State */}
+              <button
+                type="button"
+                onClick={() => {
+                  dispatch({ type: 'RESET_DEMO' });
+                  pushToast({
+                    variant: 'info',
+                    title: 'Demo state reset',
+                    description: 'PO #409 deficit, simulator inputs, and approval drafts restored.',
+                  });
+                }}
+                aria-label="Reset demo data"
+                title="Reset demo state"
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
+              >
+                <RotateCcw className="w-3.5 h-3.5 text-slate-600" aria-hidden="true" />
+                <span className="hidden sm:inline">Reset</span>
+              </button>
+
+              {/* Live API / Offline Replay badge */}
               <Badge
-                variant="amber"
+                variant={state.apiMode === 'live' ? 'teal' : 'amber'}
                 icon={<ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />}
               >
-                {t.simBadge}
+                {state.apiMode === 'live' ? 'Live FastAPI Connected' : t.simBadge}
               </Badge>
 
               {/* Language Toggle */}
@@ -287,13 +341,13 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 <button
                   type="button"
                   onClick={() => setBellOpen((o) => !o)}
-                  aria-label={`${t.notificationsTitle} (3)`}
+                  aria-label={`${t.notificationsTitle} (${visibleAlerts.length})`}
                   aria-expanded={bellOpen}
                   className="relative p-2 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-slate-700"
                 >
                   <Bell className="w-4 h-4" />
                   <span className="absolute -top-1 -right-1 w-4 h-4 rounded-full bg-red-500 text-white text-[10px] font-bold flex items-center justify-center">
-                    3
+                    {visibleAlerts.length}
                   </span>
                 </button>
 
@@ -301,31 +355,39 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                   <div className="absolute right-0 mt-2 w-80 max-w-[90vw] bg-white rounded-xl border border-slate-200 shadow-xl z-50 overflow-hidden">
                     <div className="px-4 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
                       <span className="text-xs font-bold uppercase tracking-wide text-slate-700">
-                        {t.notificationsTitle} (3)
+                        {t.notificationsTitle} ({visibleAlerts.length})
                       </span>
-                      <span className="text-[11px] text-slate-500">{t.simBadge}</span>
+                      <span className="text-[11px] text-slate-500">
+                        {isBuyingHouse ? state.buyerScope : t.simBadge}
+                      </span>
                     </div>
                     <div className="divide-y divide-slate-100">
-                      {BELL_NOTIFICATIONS.map((item) => (
-                        <button
-                          key={item.id}
-                          type="button"
-                          onClick={() => {
-                            setBellOpen(false);
-                            navigate(item.targetRoute);
-                          }}
-                          className="w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors space-y-1"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-bold text-slate-900">
-                              {item.poNumber} · {item.buyerCode}
-                            </span>
-                            <RiskChip level={item.severity} />
-                          </div>
-                          <p className="text-xs text-slate-700 font-medium">{item.title}</p>
-                          <p className="text-[11px] text-slate-500">{item.timestamp}</p>
-                        </button>
-                      ))}
+                      {visibleAlerts.map((item) => {
+                        const safeTarget =
+                          isBuyingHouse && (item.targetRoute === '/bom' || item.targetRoute === '/approvals')
+                            ? '/pos'
+                            : item.targetRoute;
+                        return (
+                          <button
+                            key={item.id}
+                            type="button"
+                            onClick={() => {
+                              setBellOpen(false);
+                              navigate(safeTarget);
+                            }}
+                            className="w-full text-left px-4 py-3 hover:bg-slate-50 transition-colors space-y-1"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-slate-900">
+                                {item.poNumber} · {item.buyerCode}
+                              </span>
+                              <RiskChip level={item.severity} />
+                            </div>
+                            <p className="text-xs text-slate-700 font-medium">{item.title}</p>
+                            <p className="text-[11px] text-slate-500">{item.timestamp}</p>
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 )}

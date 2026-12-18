@@ -31,3 +31,9 @@ pnpm-debug.log*
 .DS_Store
 Thumbs.db
 desktop.ini
+
+# Python / Backend
+*.db
+__pycache__/
+.pytest_cache/
+backend/release_gating_report.json

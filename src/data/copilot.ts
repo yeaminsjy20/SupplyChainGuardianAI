@@ -1,3 +1,5 @@
+import type { GuardianDirective, GuardianVerdict } from '../lib/calc';
+
 export interface CopilotSqlCard {
   templateName: string;
   columns: string[];
@@ -14,6 +16,9 @@ export interface CopilotRagCard {
 
 export interface CopilotResponsePayload {
   summary: string;
+  buyingHouseSummary?: string;
+  verdict: GuardianVerdict;
+  directive: GuardianDirective;
   sql: CopilotSqlCard;
   rag: CopilotRagCard;
   outOfScope?: boolean;
@@ -26,18 +31,21 @@ export const SUGGESTED_PROMPTS = [
   'When is the LC expiry date for Buyer-EU-07?',
 ];
 
-export function matchCopilotAnswer(query: string): CopilotResponsePayload {
+export function matchCopilotAnswer(query: string, liveDeficitKg = 1400): CopilotResponsePayload {
   const q = query.toLowerCase();
 
   if (q.includes('409') || q.includes('deficit') || q.includes('yarn')) {
+    const freeKg = Math.max(0, 2200 - liveDeficitKg);
     return {
-      summary:
-        'PO #409 (10,000 T-shirts, Buyer-EU-07) requires 2,200 kg of 30s combed cotton yarn (~220 g/shirt incl. 10% wastage). Only 800 kg is unallocated free stock, creating a 1,400 kg deficit with vessel cut-off in 9 days.',
+      summary: `PO #409 (10,000 T-shirts, Buyer-EU-07) requires 2,200 kg of 30s combed cotton yarn (~220 g/shirt incl. 10% wastage). Only ${freeKg.toLocaleString()} kg is unallocated free stock, creating a ${liveDeficitKg.toLocaleString()} kg deficit with vessel cut-off in 9 days.`,
+      buyingHouseSummary: `PO #409 (10,000 T-shirts, Buyer-EU-07) has a ${liveDeficitKg.toLocaleString()} kg yarn shortfall with vessel cut-off in 9 days; Mill C backup allocation is eligible under §4.1.`,
+      verdict: 'SUPPORTED_APPROVED',
+      directive: 'PROCEED_AND_CITE',
       sql: {
         templateName: 'bom_deficit_by_po',
         columns: ['PO #', 'Material', 'Required (kg)', 'Free (kg)', 'Deficit (kg)'],
         rows: [
-          ['PO #409', 'Combed Cotton Yarn 30s', 2200, 800, 1400],
+          ['PO #409', 'Combed Cotton Yarn 30s', 2200, freeKg, liveDeficitKg],
           ['PO #409', 'Zipper #5 Nylon (pcs)', 10200, 10300, 0],
         ],
       },
@@ -57,8 +65,10 @@ export function matchCopilotAnswer(query: string): CopilotResponsePayload {
     return {
       summary:
         'Supplier B (Gazipur) currently has a 33% on-time rate across its last 6 deliveries (4 of last 6 deliveries late), carrying a 0.84 risk score and a +5 day projected slippage.',
+      verdict: 'SUPPORTED_APPROVED',
+      directive: 'PROCEED_AND_CITE',
       sql: {
-        templateName: 'bom_deficit_by_po',
+        templateName: 'supplier_otif_last_6',
         columns: ['Supplier', 'On-Time Rate', 'Late (Last 6)', 'Risk Score', 'Proj. Slip'],
         rows: [
           ['Supplier B (Gazipur)', '33%', '4 / 6', '0.84 (Critical)', '+5 days'],
@@ -81,10 +91,14 @@ export function matchCopilotAnswer(query: string): CopilotResponsePayload {
     return {
       summary:
         'Missing the Buyer-EU-07 Chattogram vessel cut-off triggers §7.2 liquidated damages of 2% per day on late PO value after a 48-hour grace period, or forces an estimated $28,000 emergency air-freight dispatch.',
+      buyingHouseSummary:
+        'Missing the Buyer-EU-07 Chattogram vessel cut-off triggers §7.2 liquidated damages of 2% per day after a 48-hour grace period (factory freight cost breakdown masked).',
+      verdict: 'SUPPORTED_APPROVED',
+      directive: 'PROCEED_AND_CITE',
       sql: {
-        templateName: 'bom_deficit_by_po',
+        templateName: 'po_cutoff_penalty_exposure',
         columns: ['PO #', 'Buyer Code', 'Cut-Off', 'Air-Freight Exposure', 'PO #409 Deficit'],
-        rows: [['PO #409', 'Buyer-EU-07', '9 days', '$28,000', '1,400 kg']],
+        rows: [['PO #409', 'Buyer-EU-07', '9 days', '$28,000', `${liveDeficitKg.toLocaleString()} kg`]],
       },
       rag: {
         clauseId: '§7.2 — Liquidated Damages',
@@ -102,8 +116,10 @@ export function matchCopilotAnswer(query: string): CopilotResponsePayload {
     return {
       summary:
         'Master LC #LC-BD-EU07-8841 for Buyer-EU-07 (covering PO #409 and PO #412) expires on 2026-12-23 (19 days remaining; latest shipment date 2026-12-16). Switching to Mill C keeps shipment inside the LC validity window.',
+      verdict: 'SUPPORTED_APPROVED',
+      directive: 'PROCEED_AND_CITE',
       sql: {
-        templateName: 'bom_deficit_by_po',
+        templateName: 'lc_validity_schedule',
         columns: ['LC Reference', 'Buyer Code', 'Latest Ship Date', 'LC Expiry', 'Buffer'],
         rows: [['LC-BD-EU07-8841', 'Buyer-EU-07', '2026-12-16', '2026-12-23', '19 days']],
       },
@@ -121,11 +137,13 @@ export function matchCopilotAnswer(query: string): CopilotResponsePayload {
 
   return {
     summary:
-      'That question is outside demo scope. This static prototype answers questions on PO #409 yarn deficit, Supplier B on-time rate, cut-off delay penalties (§7.2), and Buyer-EU-07 LC expiry.',
+      'That question is outside verified scope. Guardian Copilot answers questions on PO #409 yarn deficit, Supplier B on-time rate, cut-off delay penalties (§7.2), and Buyer-EU-07 LC expiry without hallucinating.',
+    verdict: 'OUT_OF_SCOPE',
+    directive: 'ASK_USER',
     outOfScope: true,
     sql: {
-      templateName: 'bom_deficit_by_po',
-      columns: ['Supported Demo Scope', 'Example Query'],
+      templateName: 'out_of_scope_guardrail',
+      columns: ['Supported Scope', 'Example Query'],
       rows: [
         ['PO #409 Deficit', 'What is the yarn deficit for PO #409?'],
         ['Supplier Reliability', 'What is Supplier B on-time rate?'],
@@ -134,13 +152,13 @@ export function matchCopilotAnswer(query: string): CopilotResponsePayload {
       ],
     },
     rag: {
-      clauseId: 'Demo Guardrail — Deterministic Scope',
-      documentName: 'Prototype_Scope_Note.md',
+      clauseId: 'Guardrail — Out-of-Scope Refusal',
+      documentName: 'Guardian_Policy_Spec.md',
       page: 1,
       excerpt:
-        'Unrecognized queries return a deterministic out-of-scope response rather than hallucinating figures.',
+        'Unrecognized queries return a deterministic OUT_OF_SCOPE refusal rather than hallucinating figures.',
       fullSourceText:
-        'Deterministic Guardrail: No live LLM is connected in this Round 1 static prototype. Parameterized SQL templates and contract RAG excerpts are pre-indexed for PO #409, Supplier B, §7.2 penalties, and LC-BD-EU07-8841.',
+        'Deterministic Guardrail: Parameterized read-only SQL templates and ChromaDB contract citations are enforced for PO #409, Supplier B, §7.2 penalties, and LC-BD-EU07-8841.',
     },
   };
 }

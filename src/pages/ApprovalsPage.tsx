@@ -2,23 +2,29 @@ import React from 'react';
 import {
   CheckCircle2,
   ClipboardCheck,
+  Copy,
+  FileDown,
+  Lock,
   MessageSquareWarning,
+  Send,
   ShieldAlert,
   XCircle,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import type { ApprovalStatus } from '../data/approvals';
 import { Badge, Button, Card, LockedPanel } from '../components/ui';
+import { getApiBase } from '../api/client';
 
-const STATUS_BADGE: Record<ApprovalStatus, 'amber' | 'green' | 'red' | 'neutral'> = {
+const STATUS_BADGE: Record<ApprovalStatus, 'amber' | 'green' | 'red' | 'neutral' | 'teal'> = {
   Pending: 'amber',
+  'Submitted for MD': 'teal',
   Approved: 'green',
   Rejected: 'red',
   'Changes Requested': 'neutral',
 };
 
 export const ApprovalsPage: React.FC = () => {
-  const { state, dispatch, t, isBuyingHouse, pushToast } = useApp();
+  const { state, dispatch, t, isBuyingHouse, isFactoryMd, pushToast } = useApp();
 
   const handleAction = (id: string, title: string, status: ApprovalStatus) => {
     dispatch({ type: 'UPDATE_APPROVAL_DRAFT', payload: { id, status } });
@@ -31,10 +37,26 @@ export const ApprovalsPage: React.FC = () => {
       },
     });
     pushToast({
-      variant: status === 'Approved' ? 'success' : status === 'Rejected' ? 'error' : 'warning',
+      variant:
+        status === 'Approved'
+          ? 'success'
+          : status === 'Rejected'
+          ? 'error'
+          : status === 'Submitted for MD'
+          ? 'info'
+          : 'warning',
       title: `${title}: ${status}`,
-      description: `Recorded in audit trail by ${state.role}.`,
+      description: `Recorded in tamper-evident audit trail by ${state.role}.`,
     });
+  };
+
+  const handleCopy = async (subject: string, body: string) => {
+    try {
+      await navigator.clipboard.writeText(`Subject: ${subject}\n\n${body}`);
+      pushToast({ variant: 'info', title: 'Draft copied to clipboard' });
+    } catch {
+      pushToast({ variant: 'warning', title: 'Clipboard unavailable in this browser' });
+    }
   };
 
   return (
@@ -51,11 +73,25 @@ export const ApprovalsPage: React.FC = () => {
               AI never executes POs or payments. Manager sign-off required.
             </p>
             <p className="text-xs text-slate-300">
-              Review and edit generated drafts below before recording an approval decision.
+              Merchandisers draft &amp; submit high-value switches; Factory MD holds final approval
+              authority. Approved drafts lock permanently.
             </p>
           </div>
         </div>
-        <Badge variant="teal">3 PO #409 Switch Drafts</Badge>
+        <div className="flex items-center gap-2">
+          {state.apiMode === 'live' && (
+            <a
+              href={`${getApiBase()}/approvals/apr-waiver/pdf`}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-xs font-semibold text-white"
+            >
+              <FileDown className="w-3.5 h-3.5" />
+              Waiver &amp; Carbon PDF
+            </a>
+          )}
+          <Badge variant="teal">3 PO #409 Switch Drafts</Badge>
+        </div>
       </div>
 
       {isBuyingHouse && (
@@ -69,6 +105,9 @@ export const ApprovalsPage: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
         {state.approvals.map((draft) => {
           const hideDraftFinancials = isBuyingHouse && draft.requiresPriceMasking;
+          const isLocked = draft.status === 'Approved' || draft.status === 'Rejected';
+          const needsMdOnly = draft.requiresMdApproval && !isFactoryMd;
+
           return (
             <Card key={draft.id} className="flex flex-col justify-between gap-4">
               <div className="space-y-3">
@@ -76,7 +115,7 @@ export const ApprovalsPage: React.FC = () => {
                   <div>
                     <Badge variant="navy">{draft.category}</Badge>
                     <h2 className="text-base font-bold text-slate-900 mt-1.5">{draft.title}</h2>
-                    <p className="text-xs text-slate-500">To: {draft.recipient}</p>
+                    <p className="text-xs text-slate-600">To: {draft.recipient}</p>
                   </div>
                   <Badge variant={STATUS_BADGE[draft.status]}>{draft.status}</Badge>
                 </div>
@@ -89,16 +128,24 @@ export const ApprovalsPage: React.FC = () => {
                   />
                 ) : (
                   <>
+                    {isLocked && (
+                      <div className="rounded-lg bg-slate-100 border border-slate-300 px-3 py-1.5 flex items-center gap-2 text-[11px] font-semibold text-slate-700">
+                        <Lock className="w-3.5 h-3.5 text-slate-600" aria-hidden="true" />
+                        <span>Locked after sign-off ({draft.lockedAt ?? 'recorded'})</span>
+                      </div>
+                    )}
+
                     <div>
                       <label
                         htmlFor={`subj-${draft.id}`}
-                        className="block text-[11px] font-semibold text-slate-600 mb-1"
+                        className="block text-[11px] font-semibold text-slate-700 mb-1"
                       >
                         Subject
                       </label>
                       <input
                         id={`subj-${draft.id}`}
                         type="text"
+                        disabled={isLocked}
                         value={draft.subject}
                         onChange={(e) =>
                           dispatch({
@@ -106,20 +153,21 @@ export const ApprovalsPage: React.FC = () => {
                             payload: { id: draft.id, subject: e.target.value },
                           })
                         }
-                        className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 font-medium"
+                        className="w-full px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 font-medium disabled:bg-slate-100 disabled:text-slate-600"
                       />
                     </div>
 
                     <div>
                       <label
                         htmlFor={`body-${draft.id}`}
-                        className="block text-[11px] font-semibold text-slate-600 mb-1"
+                        className="block text-[11px] font-semibold text-slate-700 mb-1"
                       >
-                        Editable Draft Body
+                        {isLocked ? 'Signed Draft Body (Read-Only)' : 'Editable Draft Body'}
                       </label>
                       <textarea
                         id={`body-${draft.id}`}
                         rows={7}
+                        disabled={isLocked}
                         value={draft.body}
                         onChange={(e) =>
                           dispatch({
@@ -127,61 +175,87 @@ export const ApprovalsPage: React.FC = () => {
                             payload: { id: draft.id, body: e.target.value },
                           })
                         }
-                        className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-300 font-sans leading-relaxed"
+                        className="w-full px-2.5 py-2 text-xs rounded-lg border border-slate-300 font-sans leading-relaxed disabled:bg-slate-100 disabled:text-slate-600"
                       />
                     </div>
 
                     <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2 text-[11px] text-slate-700 font-medium">
-                      {draft.financialSummary}
+                      {isBuyingHouse ? draft.buyingHouseSummary : draft.financialSummary}
                     </div>
                   </>
                 )}
               </div>
 
               <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
-                <Button
-                  size="sm"
-                  variant="primary"
-                  disabled={hideDraftFinancials}
-                  onClick={() => handleAction(draft.id, draft.title, 'Approved')}
-                  icon={<CheckCircle2 className="w-3.5 h-3.5" />}
-                >
-                  {t.buttons.approve}
-                </Button>
+                {needsMdOnly && !hideDraftFinancials ? (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={isLocked || draft.status === 'Submitted for MD'}
+                    onClick={() => handleAction(draft.id, draft.title, 'Submitted for MD')}
+                    icon={<Send className="w-3.5 h-3.5" />}
+                  >
+                    {draft.status === 'Submitted for MD' ? 'Queued for Factory MD' : 'Submit for MD Sign-Off'}
+                  </Button>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    disabled={hideDraftFinancials || isLocked}
+                    onClick={() => handleAction(draft.id, draft.title, 'Approved')}
+                    icon={<CheckCircle2 className="w-3.5 h-3.5" />}
+                  >
+                    {t.buttons.approve}
+                  </Button>
+                )}
+
                 <Button
                   size="sm"
                   variant="outline"
-                  disabled={hideDraftFinancials}
+                  disabled={hideDraftFinancials || isLocked}
                   onClick={() => handleAction(draft.id, draft.title, 'Changes Requested')}
                   icon={<MessageSquareWarning className="w-3.5 h-3.5" />}
                 >
                   {t.buttons.requestChanges}
                 </Button>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  disabled={hideDraftFinancials}
-                  onClick={() => handleAction(draft.id, draft.title, 'Rejected')}
-                  icon={<XCircle className="w-3.5 h-3.5" />}
-                >
-                  {t.buttons.reject}
-                </Button>
+
+                {(!needsMdOnly || isFactoryMd) && (
+                  <Button
+                    size="sm"
+                    variant="danger"
+                    disabled={hideDraftFinancials || isLocked}
+                    onClick={() => handleAction(draft.id, draft.title, 'Rejected')}
+                    icon={<XCircle className="w-3.5 h-3.5" />}
+                  >
+                    {t.buttons.reject}
+                  </Button>
+                )}
+
+                {!hideDraftFinancials && (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() => void handleCopy(draft.subject, draft.body)}
+                    icon={<Copy className="w-3.5 h-3.5" />}
+                  >
+                    Copy
+                  </Button>
+                )}
               </div>
             </Card>
           );
         })}
       </div>
 
-      {/* Audit Log Panel */}
+      {/* Immutable Audit Log */}
       <Card>
-        <div className="flex items-center justify-between gap-2 mb-3">
+        <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <ClipboardCheck className="w-4 h-4 text-teal-600" aria-hidden="true" />
-            <h3 className="text-sm font-bold text-slate-900">Approval Audit Log</h3>
+            <h3 className="text-sm font-bold text-slate-900">Approval &amp; Ledger Audit Log</h3>
           </div>
-          <Badge variant="neutral">{state.auditLog.length} events</Badge>
+          <Badge variant="neutral">{state.auditLog.length} entries · SHA-256 chained</Badge>
         </div>
-
         <div className="divide-y divide-slate-100">
           {state.auditLog.map((entry) => (
             <div
@@ -189,10 +263,17 @@ export const ApprovalsPage: React.FC = () => {
               className="py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs"
             >
               <div className="flex flex-wrap items-center gap-2">
-                <span className="font-mono text-slate-400">{entry.timestamp}</span>
                 <Badge variant="navy">{entry.actorRole}</Badge>
-                <span className="font-bold text-slate-900">{entry.action}</span>
-                <span className="text-slate-600">— {entry.target}</span>
+                <span className="font-semibold text-slate-900">{entry.action}</span>
+                <span className="text-slate-600">· {entry.target}</span>
+              </div>
+              <div className="flex items-center gap-2">
+                {entry.entryHash && (
+                  <span className="font-mono text-[10px] text-slate-500 bg-slate-100 px-1.5 py-0.5 rounded">
+                    #{entry.entryHash}
+                  </span>
+                )}
+                <span className="text-slate-600 tabular-nums">{entry.timestamp}</span>
               </div>
             </div>
           ))}
