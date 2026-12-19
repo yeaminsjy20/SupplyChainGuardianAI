@@ -31,9 +31,9 @@ trap cleanup EXIT INT TERM
 ) &
 API_PID=$!
 
-VITE_API_BASE_URL=http://127.0.0.1:8000/api/v1 npm run dev -- --host 127.0.0.1 --port 5173 &
+VITE_API_BASE_URL=http://localhost:8000/api/v1 npm run dev -- --host localhost --port 5173 &
 UI_PID=$!
 
-echo "API: http://127.0.0.1:8000/api/v1/health"
-echo "UI:  http://127.0.0.1:5173"
+echo "API: http://localhost:8000/api/v1/health"
+echo "UI:  http://localhost:5173"
 wait

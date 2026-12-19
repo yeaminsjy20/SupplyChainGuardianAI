@@ -4,44 +4,43 @@ A predictive supply-chain control tower and contract copilot for Bangladesh Read
 
 **Live frontend:** https://supplychainguardian.vercel.app
 
-## What's Inside (Round 2 Production MVP)
-- **Closed-Loop React 18 + TypeScript Frontend (`src/`)**:
-  - Live KPIs & PO risk mix synced across Dashboard, Active POs, BOM & Stock, Switch Optimizer, Challan OCR, AI Copilot, and Approvals.
-  - Route-level RBAC guards (`RequireRole`), strict `Buying House` buyer-code scoping (`Buyer-EU-07` only) with zero `$` margin leaks, Merchandiser-vs-Factory-MD approval separation, and locked post-signoff drafts.
-  - **Excel vs. Floor Reality** BOM diff, 1-click **100 kg MOQ Reallocation** to `PO #412`, fixed `udDays + 2 <= daysToCutoff` infeasibility gate, and 4s/20s API circuit breaker with offline replay fallback.
-- **FastAPI + Non-Wrapper AI Backend (`backend/`)**:
-  - **Tenant & Buyer Isolation:** Automatic SQLAlchemy `do_orm_execute` session hook enforcing `factory_id` (and `buyer_code` for `Buying House`) across both SQLite and PostgreSQL, plus strict Pydantic allowlist schemas.
-  - **Bangla/English Challan OCR (`ocr_pipeline.py`):** Decompression-bomb guard (`MAX_IMAGE_PIXELS`, `4096×4096`, `10 MB`, magic bytes, EXIF strip), OpenCV deskew + CLAHE, `০-৯` → `0-9` normalization, and hard **HTTP `422`** `Decimal` math gate + **HTTP `409`** replay block.
-  - **XGBoost Delay ML + `k >= 5` Anonymity (`risk_ml.py`):** Calibrated `XGBClassifier` trained on delivery history with `<60d` / `<5` deliveries rule-based fallback (`Dyeing House D`) and winsorized/bucketed `k >= 5` cross-factory benchmark lock.
-  - **SciPy MILP Switch Optimizer (`switch_milp.py`):** Constrained `scipy.optimize.milp` solving Mill C switch & MOQ buffer reallocation.
-  - **Zero-SQLi Copilot + ChromaDB RAG (`copilot.py`):** Whitelisted read-only SQL templates, pre-LLM PII/price redaction, RBAC-filtered ChromaDB contract citations, and fail-closed `OUT_OF_SCOPE` refusal.
-  - **Programmatic PDF Export (`pdf_export.py`):** ReportLab Buyer Mill-Waiver & EU DPP Scope 3 Carbon Certificate (zero HTML/JS injection).
+## What's Inside (Round 2 demo)
+- **React frontend (`src/`)**: when the API is up, the dashboard, BOM, OCR, switch, approvals, suppliers, and copilot read and write the local FastAPI database. If the API is down, the older in-browser sample path still runs and is labeled as simulated.
+- **Roles:** Merchandiser, Factory MD, and Buying House. Buying House sees `Buyer-EU-07` only and does not receive unit price, CM, or air-freight fields.
+- **Backend (`backend/`)**: SQLite demo database, JWT demo login, challan commit with a Decimal math gate, saved switch decisions, approval lock, and ReportLab PDF.
+- **OCR:** PNG/JPEG upload is read with Tesseract when it is installed. A printed fixture can be read; handwriting is not claimed. PDF upload returns 415. Sample buttons still send the known challan text.
+- **Supplier scores:** loaded from `backend/models/delay_xgb.json`. The delivery history is synthetic and the metrics file says the sample is not large enough for a calibration claim. Dyeing House D uses the cold-start rule.
+- **Copilot:** four fixed query templates plus sample contract clauses. Unrelated questions return `OUT_OF_SCOPE` with no citation.
+- **PostgreSQL row policies** exist as a migration file. The hall demo runs on SQLite. Those policies have not been executed against a live PostgreSQL server.
 
 ## 10-Minute Judge Quickstart
 
-### 1. Frontend
+Use Node 26 and Python 3.12.
+
 ```bash
-npm install
-npm test        # Vitest unit & closed-loop RBAC tests
-npm run build   # TypeScript + Vite production bundle
-npm run dev     # http://localhost:5173
+npm ci
+uv venv --python 3.12 backend/.venv
+uv pip install --python backend/.venv/bin/python -r backend/requirements.txt
+./start.sh
 ```
 
-### 2. Backend & Automated 7-Gate Verifier
+Open http://localhost:5173. Demo roles: Merchandiser, Factory MD, Buying House.
+
+Checks:
+
 ```bash
-pip install -r backend/requirements.txt
-pytest backend/tests -v
-python backend/run_release_gates.py
-uvicorn app.main:app --app-dir backend --reload --port 8000
+npm test
+backend/.venv/bin/python -m pytest backend/tests -q
+backend/.venv/bin/python backend/run_release_gates.py
 ```
 
-Health & readiness probes:
+Health probes:
 - `GET http://localhost:8000/api/v1/health`
 - `GET http://localhost:8000/api/v1/health/ready`
 
 ## AI Tools & APIs Disclosure
 - **Development assistance:** Google Antigravity, Gemini, Claude, ChatGPT, GitHub Copilot, Cursor (all generated code reviewed, tested, and verified by the team).
-- **Runtime ML/AI stack:** Local `XGBoost`, `SciPy MILP`, `OpenCV`, `ChromaDB` (deterministic air-gapped embedder), and optional pre-redacted Vision API when `GEMINI_API_KEY` is configured.
+- **Runtime stack:** Local `XGBoost`, `SciPy MILP`, `OpenCV`, `Tesseract`, `ChromaDB` (deterministic air-gapped embedder), and `PyMuPDF` for PDF text checks. `GEMINI_API_KEY` is unused.
 
 ## License
 MIT License — see [LICENSE](./LICENSE).

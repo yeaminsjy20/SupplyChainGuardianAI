@@ -34,6 +34,10 @@ desktop.ini
 
 # Python / Backend
 *.db
+*.db-shm
+*.db-wal
+.venv/
+backend/.venv/
 __pycache__/
 .pytest_cache/
 backend/release_gating_report.json
