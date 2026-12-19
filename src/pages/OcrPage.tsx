@@ -20,6 +20,8 @@ export const OcrPage: React.FC = () => {
   const [uploadNote, setUploadNote] = useState<string | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [needsReview, setNeedsReview] = useState(false);
+  const [fieldBoxes, setFieldBoxes] = useState<Array<{ name: string; box: [number, number, number, number] }>>([]);
+  const [previewSize, setPreviewSize] = useState({ width: 1, height: 1 });
   const [selectedSample, setSelectedSample] = useState<ChallanSample>(CHALLAN_SAMPLES[0]);
   const [stage, setStage] = useState<1 | 2 | 3>(3);
   const [animating, setAnimating] = useState(false);
@@ -34,6 +36,7 @@ export const OcrPage: React.FC = () => {
     setPendingId(null);
     setUploadNote(null);
     setNeedsReview(false);
+    setFieldBoxes([]);
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(null);
     setPoRef(sample.poRef);
@@ -223,6 +226,13 @@ export const OcrPage: React.FC = () => {
     setUnitPrice(uploaded.body.extracted_unit_price_usd);
     setTotalUsd(uploaded.body.extracted_total_usd);
     setNeedsReview(Boolean(uploaded.body.needs_review));
+    setFieldBoxes(
+      (uploaded.body.fields ?? []).flatMap((field) => {
+        const box = field.box;
+        if (!Array.isArray(box) || box.length !== 4 || box.some((n) => typeof n !== 'number')) return [];
+        return [{ name: field.name, box: box as [number, number, number, number] }];
+      }),
+    );
     if (previewUrl) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(URL.createObjectURL(file));
     setUploadNote(
@@ -270,7 +280,32 @@ export const OcrPage: React.FC = () => {
           )}
           {uploadNote && <p className="text-xs text-slate-600">{uploadNote}</p>}
           {previewUrl && (
-            <img src={previewUrl} alt="Uploaded challan preview" className="mx-auto mt-2 max-h-48 rounded-lg border border-slate-200" />
+            <div className="relative mx-auto mt-2 inline-block max-w-full">
+              <img
+                src={previewUrl}
+                alt="Uploaded challan preview"
+                className="max-h-48 rounded-lg border border-slate-200"
+                onLoad={(event) => {
+                  setPreviewSize({
+                    width: event.currentTarget.naturalWidth || 1,
+                    height: event.currentTarget.naturalHeight || 1,
+                  });
+                }}
+              />
+              {fieldBoxes.map((field) => (
+                <span
+                  key={field.name}
+                  className="pointer-events-none absolute border-2 border-teal-500"
+                  style={{
+                    left: `${(field.box[0] / previewSize.width) * 100}%`,
+                    top: `${(field.box[1] / previewSize.height) * 100}%`,
+                    width: `${(field.box[2] / previewSize.width) * 100}%`,
+                    height: `${(field.box[3] / previewSize.height) * 100}%`,
+                  }}
+                  title={field.name}
+                />
+              ))}
+            </div>
           )}
           <div className="flex flex-wrap justify-center gap-2 pt-2">
             {CHALLAN_SAMPLES.map((sample) => (
