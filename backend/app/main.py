@@ -121,12 +121,13 @@ def health_ready():
 
 
 @app.post(f"{settings.api_prefix}/demo/reset")
-def demo_reset():
+def demo_reset(user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD"))):
     if not settings.demo_mode:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
     reset_demo_database()
     return {
         "status": "reset",
+        "reset_by": user.role,
         "scenario_version": SCENARIO["scenario_version"],
         "reference_date": SCENARIO["reference_date"],
         "po_409_deficit_kg": SCENARIO["po_409"]["deficit_kg"],

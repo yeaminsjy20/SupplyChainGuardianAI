@@ -210,22 +210,27 @@ def test_b0_production_secret_guard_and_demo_reset():
     secure = Settings(demo_mode=False, jwt_secret="strong-prod-secret-value-123456")
     secure.validate_production_security()  # Should not raise
 
-    # Demo reset restores PO #409 deficit to 1400 kg from scenario.json
-    reset_resp = client.post("/api/v1/demo/reset")
+    # Unauthenticated /demo/reset is rejected (401); Buying House is rejected (403)
+    assert client.post("/api/v1/demo/reset").status_code == 401
+    bh_hdr = token_for("Buying House")
+    assert client.post("/api/v1/demo/reset", headers=bh_hdr).status_code == 403
+
+    # Authenticated demo reset restores PO #409 deficit to 1400 kg from scenario.json
+    mr_hdr = token_for("Merchandiser")
+    reset_resp = client.post("/api/v1/demo/reset", headers=mr_hdr)
     assert reset_resp.status_code == 200
     body = reset_resp.json()
     assert body["status"] == "reset"
     assert body["scenario_version"] == SCENARIO["scenario_version"]
     assert body["po_409_deficit_kg"] == 1400
 
-    mr_hdr = token_for("Merchandiser")
     dash = client.get("/api/v1/dashboard", headers=mr_hdr).json()
     assert dash["yarn_deficit_kg"] == 1400
 
 
 def test_b1_file_upload_no_sample_defaults_and_validation():
-    client.post("/api/v1/demo/reset")
     mr_hdr = token_for("Merchandiser")
+    client.post("/api/v1/demo/reset", headers=mr_hdr)
 
     # Build a minimal valid PNG in memory
     img = Image.new("RGB", (64, 64), color=(240, 240, 240))
@@ -288,8 +293,8 @@ def test_b1_file_upload_no_sample_defaults_and_validation():
 
 
 def test_b1_commit_persists_full_payload_and_audit_hash_64():
-    client.post("/api/v1/demo/reset")
     mr_hdr = token_for("Merchandiser")
+    client.post("/api/v1/demo/reset", headers=mr_hdr)
 
     ext = client.post(
         "/api/v1/ocr/challans/extract",
@@ -334,8 +339,8 @@ def test_b1_commit_persists_full_payload_and_audit_hash_64():
 
 
 def test_b1_concurrent_double_commit_creates_single_ledger_event():
-    client.post("/api/v1/demo/reset")
     mr_hdr = token_for("Merchandiser")
+    client.post("/api/v1/demo/reset", headers=mr_hdr)
 
     ext = client.post(
         "/api/v1/ocr/challans/extract",
@@ -376,8 +381,8 @@ def test_b1_concurrent_double_commit_creates_single_ledger_event():
 
 
 def test_b2_saved_switch_reallocation_and_stale_inventory():
-    client.post("/api/v1/demo/reset")
     mr_hdr = token_for("Merchandiser")
+    client.post("/api/v1/demo/reset", headers=mr_hdr)
 
     # NO_SHORTAGE and NOT_ECONOMICAL verdicts
     no_short = client.post("/api/v1/switch/simulate", json={"deficit_kg": 0}, headers=mr_hdr).json()
@@ -449,9 +454,9 @@ def test_b2_saved_switch_reallocation_and_stale_inventory():
 
 
 def test_b3_approvals_crud_patch_and_dynamic_pdf():
-    client.post("/api/v1/demo/reset")
     mr_hdr = token_for("Merchandiser")
     md_hdr = token_for("Factory MD")
+    client.post("/api/v1/demo/reset", headers=mr_hdr)
 
     lst = client.get("/api/v1/approvals", headers=mr_hdr)
     assert lst.status_code == 200
@@ -491,8 +496,8 @@ def test_b3_approvals_crud_patch_and_dynamic_pdf():
     # Final PDF contains the edited subject, 11.025 estimate, and full 64-char SHA-256 hash
     final_pdf = client.get("/api/v1/approvals/apr-po/pdf", headers=md_hdr)
     assert final_pdf.status_code == 200
-    import fitz  # PyMuPDF
-    doc = fitz.open(stream=final_pdf.content, filetype="pdf")
+    import pymupdf
+    doc = pymupdf.open(stream=final_pdf.content, filetype="pdf")
     pdf_text = "\n".join(page.get_text() for page in doc)
     assert custom_subject[:50] in pdf_text
     assert audit_hash in pdf_text
@@ -501,8 +506,8 @@ def test_b3_approvals_crud_patch_and_dynamic_pdf():
 
 
 def test_b4_ocr_review_gate_and_pdf_415():
-    client.post("/api/v1/demo/reset")
     mr_hdr = token_for("Merchandiser")
+    client.post("/api/v1/demo/reset", headers=mr_hdr)
 
     # PDF upload returns 415 until rasterization exists
     pdf_resp = client.post(

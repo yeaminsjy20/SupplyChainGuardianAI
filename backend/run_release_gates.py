@@ -101,7 +101,8 @@ def main() -> int:
     results.append(("Gate 7: Zero Cross-Buyer IDOR & MD Spend Authority", g7, f"idor={len(cross_buyer)}, mr=403, md=200"))
 
     # --- B7 Expanded Gates (Gates 8-13) on a cleanly reseeded DB ---
-    client.post("/api/v1/demo/reset")
+    assert client.post("/api/v1/demo/reset").status_code == 401
+    assert client.post("/api/v1/demo/reset", headers=mr).status_code == 200
 
     # Gate 8: Sample 2 (850 x 3.45, submitted 3180) rejected 422; expected 2932.50; left uncommitted
     s2 = client.post(
@@ -162,8 +163,8 @@ def main() -> int:
     client.patch("/api/v1/approvals/apr-po", json={"subject": edited_subj, "version": 1}, headers=md)
     app12 = client.post("/api/v1/approvals/apr-po/decide", json={"status": "Approved"}, headers=md).json()
     pdf12 = client.get("/api/v1/approvals/apr-po/pdf", headers=md)
-    import fitz
-    pdf_txt = "\n".join(p.get_text() for p in fitz.open(stream=pdf12.content, filetype="pdf"))
+    import pymupdf
+    pdf_txt = "\n".join(p.get_text() for p in pymupdf.open(stream=pdf12.content, filetype="pdf"))
     g12 = (
         len(app12["audit_hash"]) == 64
         and edited_subj in pdf_txt
