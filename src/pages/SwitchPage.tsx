@@ -20,9 +20,10 @@ import {
   switchNetSavings,
 } from '../lib/calc';
 import { Badge, Button, Card, LockedPanel, PrivacyValue } from '../components/ui';
+import { generateDecisionDrafts, reallocateMoq, saveSwitchDecision } from '../api/client';
 
 export const SwitchPage: React.FC = () => {
-  const { state, dispatch, t, isBuyingHouse, pushToast } = useApp();
+  const { state, dispatch, t, isBuyingHouse, pushToast, refreshLive } = useApp();
   const navigate = useNavigate();
   const inp = state.switchInputs;
 
@@ -56,6 +57,49 @@ export const SwitchPage: React.FC = () => {
         title: 'Gate Blocked: Switch Infeasible',
         description: `Mill C delivers Day ${millDeliveryDay}, exceeding Day ${inp.daysToCutoff} Chattogram cut-off.`,
       });
+      return;
+    }
+    if (state.apiMode === 'live') {
+      void (async () => {
+        const saved = await saveSwitchDecision({
+          po_number: 'PO #409',
+          deficit_kg: inp.deficitKg,
+          moq_kg: inp.moqKg,
+          ud_days: inp.udDays,
+          days_to_cutoff: inp.daysToCutoff,
+          air_freight_usd: inp.airFreightUsd,
+          mill_premium_usd: inp.millPremiumUsd,
+          ud_fee_usd: inp.udFeeUsd,
+          partial_air_freight: inp.partialAirFreight,
+          tonnes: inp.tonnes,
+          km: inp.km,
+        });
+        if (!saved.ok) {
+          pushToast({
+            variant: 'error',
+            title: saved.offline ? 'API unavailable' : `Decision not saved (${saved.status})`,
+            description: 'No approval draft was created.',
+          });
+          return;
+        }
+        dispatch({ type: 'SET_SAVED_DECISION', payload: saved.body.id });
+        const drafts = await generateDecisionDrafts(saved.body.id);
+        if (!drafts.ok) {
+          pushToast({
+            variant: 'error',
+            title: drafts.offline ? 'API unavailable' : `Drafts not created (${drafts.status})`,
+            description: 'The switch decision was saved, but drafts were not generated.',
+          });
+          return;
+        }
+        await refreshLive();
+        pushToast({
+          variant: 'success',
+          title: 'Approval drafts synced from Switch Simulator',
+          description: 'Buyer Mill-Waiver, UD Amendment, and Mill C PO drafts are saved on the server.',
+        });
+        navigate('/approvals');
+      })();
       return;
     }
     dispatch({ type: 'GENERATE_APPROVALS_FROM_SWITCH' });
@@ -136,14 +180,16 @@ export const SwitchPage: React.FC = () => {
           >
             {t.buttons.reset}
           </Button>
-          <Button
-            variant="primary"
-            onClick={handleGenerateApprovals}
-            disabled={feas.missesCutoff}
-            icon={<ArrowRight className="w-4 h-4" />}
-          >
-            {t.buttons.generateApprovals}
-          </Button>
+          {!isBuyingHouse && (
+            <Button
+              variant="primary"
+              onClick={handleGenerateApprovals}
+              disabled={feas.missesCutoff}
+              icon={<ArrowRight className="w-4 h-4" />}
+            >
+              {t.buttons.generateApprovals}
+            </Button>
+          )}
         </div>
       </div>
 
@@ -191,6 +237,39 @@ export const SwitchPage: React.FC = () => {
               variant={state.moqAllocatedToPo412 ? 'outline' : 'primary'}
               disabled={state.moqAllocatedToPo412}
               onClick={() => {
+                if (state.apiMode === 'live') {
+                  void (async () => {
+                    if (!state.savedDecisionId) {
+                      pushToast({
+                        variant: 'warning',
+                        title: 'Save the switch decision first',
+                        description: 'Generate approval drafts before reserving the MOQ buffer.',
+                      });
+                      return;
+                    }
+                    const result = await reallocateMoq({
+                      decision_id: state.savedDecisionId,
+                      target_po_number: 'PO #412',
+                      kg: feas.deadstockKg,
+                    });
+                    if (!result.ok) {
+                      pushToast({
+                        variant: 'error',
+                        title: result.offline ? 'API unavailable' : `Reallocation blocked (${result.status})`,
+                        description: 'PO #412 stock was not changed.',
+                      });
+                      return;
+                    }
+                    dispatch({ type: 'MOQ_REALLOCATE', payload: { bufferKg: result.body.reallocated_kg, targetPo: 'PO #412' } });
+                    await refreshLive();
+                    pushToast({
+                      variant: 'success',
+                      title: `Allocated ${result.body.reallocated_kg} kg buffer to PO #412`,
+                      description: `Remaining surplus ${result.body.remaining_surplus_kg} kg.`,
+                    });
+                  })();
+                  return;
+                }
                 dispatch({
                   type: 'MOQ_REALLOCATE',
                   payload: { bufferKg: feas.deadstockKg, targetPo: 'PO #412' },

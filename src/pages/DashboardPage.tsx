@@ -399,7 +399,11 @@ export const DashboardPage: React.FC = () => {
                       <span className="text-xs font-bold text-slate-900">{alert.poNumber}</span>
                       <span className="text-xs text-slate-500">{alert.buyerCode}</span>
                     </div>
-                    <p className="text-xs font-semibold text-slate-800">{alert.title}</p>
+                    <p className="text-xs font-semibold text-slate-800">
+                      {alert.poNumber === 'PO #409'
+                        ? `${po409DeficitKg.toLocaleString()} kg Combed Yarn Deficit · Cut-off in 9d`
+                        : alert.title}
+                    </p>
                     <p className="text-xs text-slate-600">
                       {isBuyingHouse ? alert.buyingHouseCause : alert.cause}
                     </p>

@@ -14,6 +14,7 @@ import {
   type CopilotRagCard,
 } from '../data/copilot';
 import { useApp } from '../context/AppContext';
+import { queryCopilot } from '../api/client';
 import { Badge, Button, Card, Modal } from '../components/ui';
 
 interface ChatMessage {
@@ -63,6 +64,63 @@ export const CopilotPage: React.FC = () => {
     setMessages((prev) => [...prev, userMsg]);
     setInput('');
     setTyping(true);
+
+    if (state.apiMode === 'live') {
+      void queryCopilot(trimmed).then((result) => {
+        const payload: CopilotResponsePayload = result.ok
+          ? {
+              summary: result.body.summary,
+              verdict: result.body.verdict,
+              directive: result.body.directive,
+              sql: {
+                templateName: result.body.sql.template_name,
+                columns: result.body.sql.columns,
+                rows: result.body.sql.rows,
+              },
+              rag: result.body.rag
+                ? {
+                    clauseId: result.body.rag.clause_id,
+                    documentName: result.body.rag.document_name,
+                    page: result.body.rag.page,
+                    excerpt: result.body.rag.excerpt,
+                    fullSourceText: result.body.rag.full_source_text,
+                  }
+                : {
+                    clauseId: 'No citation',
+                    documentName: 'No indexed clause',
+                    page: 0,
+                    excerpt: 'No contract clause was cited for this answer.',
+                    fullSourceText: '',
+                  },
+              outOfScope: result.body.verdict === 'OUT_OF_SCOPE',
+            }
+          : {
+              summary: 'The copilot API did not answer. No sample answer was substituted.',
+              verdict: 'OUT_OF_SCOPE',
+              directive: 'ASK_USER',
+              sql: { templateName: 'api_unavailable', columns: ['Status'], rows: [['No live answer']] },
+              rag: {
+                clauseId: 'No citation',
+                documentName: 'No indexed clause',
+                page: 0,
+                excerpt: 'No contract clause was cited.',
+                fullSourceText: '',
+              },
+              outOfScope: true,
+            };
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `a-${Date.now()}`,
+            sender: 'assistant',
+            text: payload.summary,
+            payload,
+          },
+        ]);
+        setTyping(false);
+      });
+      return;
+    }
 
     timerRef.current = window.setTimeout(() => {
       const payload = matchCopilotAnswer(trimmed, state.switchInputs.deficitKg);

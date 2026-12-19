@@ -20,12 +20,12 @@ import { NAV_ITEMS } from './navConfig';
 import { CRITICAL_ALERTS } from '../../data/alerts';
 import { Badge, RiskChip, Toast } from '../ui';
 import type { UserRole } from '../../i18n';
-import { checkBackendHealth, demoSwitchRole } from '../../api/client';
+import { resetDemo } from '../../api/client';
 
 const ROLES: UserRole[] = ['Merchandiser', 'Factory MD', 'Buying House'];
 
 export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { state, dispatch, t, isBuyingHouse, pushToast } = useApp();
+  const { state, dispatch, t, isBuyingHouse, pushToast, refreshLive } = useApp();
   const navigate = useNavigate();
   const location = useLocation();
   const [bellOpen, setBellOpen] = useState(false);
@@ -38,17 +38,14 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
 
   useEffect(() => {
     let active = true;
-    checkBackendHealth().then((ok) => {
+    void refreshLive().then((ok) => {
       if (!active) return;
-      dispatch({ type: 'SET_API_MODE', payload: ok ? 'live' : 'offline' });
-      if (ok) {
-        void demoSwitchRole(state.role);
-      }
+      if (!ok) dispatch({ type: 'SET_API_MODE', payload: 'offline' });
     });
     return () => {
       active = false;
     };
-  }, [dispatch, state.role]);
+  }, [dispatch, refreshLive, state.role]);
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -302,12 +299,27 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
               <button
                 type="button"
                 onClick={() => {
-                  dispatch({ type: 'RESET_DEMO' });
-                  pushToast({
-                    variant: 'info',
-                    title: 'Demo state reset',
-                    description: 'PO #409 deficit, simulator inputs, and approval drafts restored.',
-                  });
+                  void (async () => {
+                    if (state.apiMode === 'live') {
+                      const reset = await resetDemo();
+                      if (!reset.ok) {
+                        pushToast({
+                          variant: 'error',
+                          title: 'Demo reset failed',
+                          description: 'The API did not reset the demo database.',
+                        });
+                        return;
+                      }
+                      await refreshLive();
+                    }
+                    dispatch({ type: 'RESET_DEMO' });
+                    if (state.apiMode === 'live') await refreshLive();
+                    pushToast({
+                      variant: 'info',
+                      title: 'Demo state reset',
+                      description: 'PO #409 deficit, simulator inputs, and approval drafts restored.',
+                    });
+                  })();
                 }}
                 aria-label="Reset demo data"
                 title="Reset demo state"

@@ -12,14 +12,21 @@ import {
   Tooltip,
 } from 'recharts';
 import { SUPPLIERS, FEATURE_IMPORTANCE_DATA } from '../data/suppliers';
+import { useApp } from '../context/AppContext';
 import { Badge, Card, LockedPanel, RiskChip } from '../components/ui';
 
 export const SuppliersPage: React.FC = () => {
+  const { state } = useApp();
+  const suppliers = state.apiMode === 'live' && state.liveSuppliers ? state.liveSuppliers : SUPPLIERS;
+  const importance =
+    state.apiMode === 'live' && state.liveFeatureImportance
+      ? state.liveFeatureImportance
+      : FEATURE_IMPORTANCE_DATA;
   return (
     <div className="space-y-6">
       {/* Supplier Cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {SUPPLIERS.map((sup) => (
+        {suppliers.map((sup) => (
           <Card key={sup.id} className="flex flex-col justify-between gap-4">
             <div className="space-y-3">
               <div className="flex flex-wrap items-start justify-between gap-2">
@@ -125,7 +132,7 @@ export const SuppliersPage: React.FC = () => {
           <div className="flex items-center justify-between mb-3">
             <div>
               <h2 className="text-sm font-bold text-slate-900">
-                Delay Risk Model Feature Importance (Simulated)
+                {state.apiMode === 'live' ? 'Delay Risk Model Feature Importance' : 'Delay Risk Model Feature Importance (Simulated)'}
               </h2>
               <p className="text-xs text-slate-500">
                 Drivers explaining Supplier B&apos;s 0.84 risk score
@@ -136,12 +143,12 @@ export const SuppliersPage: React.FC = () => {
           <div className="h-56 w-full">
             <ResponsiveContainer width="100%" height="100%">
               <BarChart
-                data={FEATURE_IMPORTANCE_DATA}
+                data={importance}
                 layout="vertical"
                 margin={{ top: 4, right: 20, left: 20, bottom: 4 }}
               >
                 <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
-                <XAxis type="number" domain={[0, 50]} tick={{ fontSize: 11, fill: '#64748B' }} />
+                <XAxis type="number" domain={[0, 100]} tick={{ fontSize: 11, fill: '#64748B' }} />
                 <YAxis
                   dataKey="feature"
                   type="category"
