@@ -1,0 +1,52 @@
+{
+  "scenario_version": "2026-12-19.v1",
+  "reference_date": "2026-12-04",
+  "date_mode": "snapshot_as_of",
+  "factory": {
+    "id": "fac-gazipur-knit-001",
+    "name": "Gazipur Knit Ltd.",
+    "epz_zone": "Gazipur",
+    "bgmea_reg_no": "BGMEA-4821"
+  },
+  "competitor_factory": {
+    "id": "fac-narayanganj-apparel-002",
+    "name": "Narayanganj Tex Ltd.",
+    "secret_po_number": "PO #999"
+  },
+  "roles": ["Merchandiser", "Factory MD", "Buying House"],
+  "buying_house_buyer_scope": "Buyer-EU-07",
+  "approval_statuses": [
+    "Pending",
+    "Submitted for MD",
+    "Approved",
+    "Rejected",
+    "Changes Requested"
+  ],
+  "money_rounding": {
+    "mode": "ROUND_HALF_UP",
+    "precision_decimals": 2,
+    "math_gate_tolerance_usd": "0.01"
+  },
+  "readiness_definition": "round(free_yarn_kg / required_yarn_kg * 100)",
+  "po_409": {
+    "po_number": "PO #409",
+    "buyer_code": "Buyer-EU-07",
+    "qty": 10000,
+    "etd": "2026-12-13",
+    "days_to_cutoff": 9,
+    "grams_per_unit": 200,
+    "wastage_pct": 10.0,
+    "required_kg": 2200,
+    "on_hand_kg": 1400,
+    "allocated_kg": 600,
+    "free_kg": 800,
+    "deficit_kg": 1400,
+    "bom_readiness_pct": 36,
+    "air_freight_risk_usd": 28000.0,
+    "mill_c_premium_usd": 1850.0,
+    "ud_fee_usd": 350.0,
+    "mill_c_moq_kg": 1500,
+    "ud_days": 2,
+    "mill_lead_days": 2
+  }
+}

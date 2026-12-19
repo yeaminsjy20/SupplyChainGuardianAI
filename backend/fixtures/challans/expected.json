@@ -1,0 +1,21 @@
+{
+  "challan_po409_passing.png": {
+    "challan_no": "CH-2026-0409-A",
+    "po_number": "PO #409",
+    "unit": "kg",
+    "expected_qty": 1200.0,
+    "expected_unit_price_usd": 3.20,
+    "expected_total_usd": 3840.00,
+    "math_gate_passed": true
+  },
+  "challan_po409_mismatch.png": {
+    "challan_no": "CH-2026-0409-B",
+    "po_number": "PO #409",
+    "unit": "kg",
+    "expected_qty": 850.0,
+    "expected_unit_price_usd": 3.45,
+    "submitted_total_usd": 3180.00,
+    "corrected_total_usd": 2932.50,
+    "math_gate_passed": false
+  }
+}

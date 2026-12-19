@@ -24,7 +24,7 @@ class AuthContext(BaseModel):
 
 
 def create_access_token(ctx: AuthContext) -> str:
-    exp = datetime.now(timezone.utc) + timedelta(minutes=settings.jwt_expire_minutes)
+    exp = datetime.now(timezone.utc) + timedelta(minutes=settings.effective_jwt_expire_minutes)
     payload = {
         "sub": ctx.user_id,
         "factory_id": ctx.factory_id,

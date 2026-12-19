@@ -104,7 +104,40 @@ class ChallanUpload(TenantScopedMixin, Base):
     extracted_unit_price_usd = Column(Float, nullable=False)
     extracted_total_usd = Column(Float, nullable=False)
     math_gate_passed = Column(Boolean, nullable=False, default=False)
+    needs_review = Column(Boolean, nullable=False, default=False)
+    reviewed_by = Column(String(64), nullable=True)
+    ocr_engine = Column(String(32), nullable=False, default="manual_json")
     status = Column(String(32), nullable=False, default="pending_review")
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+
+
+class SwitchDecision(TenantScopedMixin, Base):
+    __tablename__ = "switch_decisions"
+
+    id = Column(String(64), primary_key=True)
+    po_number = Column(String(32), nullable=False, index=True)
+    inventory_revision = Column(Integer, nullable=False)
+    deficit_kg = Column(Integer, nullable=False)
+    moq_kg = Column(Integer, nullable=False)
+    ud_days = Column(Integer, nullable=False)
+    days_to_cutoff = Column(Integer, nullable=False)
+    mill_lead_days = Column(Integer, nullable=False, default=2)
+    deadstock_kg = Column(Integer, nullable=False, default=0)
+    reallocated_kg = Column(Integer, nullable=False, default=0)
+    air_freight_usd = Column(Float, nullable=False)
+    mill_premium_usd = Column(Float, nullable=False)
+    ud_fee_usd = Column(Float, nullable=False)
+    effective_air_freight_usd = Column(Float, nullable=False)
+    net_savings_usd = Column(Float, nullable=False)
+    tonnes = Column(Float, nullable=False, default=2.5)
+    km = Column(Float, nullable=False, default=7500.0)
+    co2e_avoided_exact_tonnes = Column(Float, nullable=False, default=11.025)
+    co2e_avoided_tonnes = Column(Float, nullable=False, default=11.03)
+    feasible = Column(Boolean, nullable=False, default=True)
+    verdict = Column(String(48), nullable=False)
+    directive = Column(String(48), nullable=False)
+    status = Column(String(32), nullable=False, default="saved")
+    created_by = Column(String(64), nullable=False)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
@@ -134,12 +167,15 @@ class SupplierDelivery(TenantScopedMixin, Base):
     monsoon_peak = Column(Integer, nullable=False)
     is_late = Column(Integer, nullable=False)  # 0 or 1
     delay_days = Column(Integer, nullable=False, default=0)
+    promised_on = Column(String(32), nullable=False, default="2026-11-01")
+    delivered_on = Column(String(32), nullable=False, default="2026-11-01")
 
 
 class ApprovalDraftRecord(TenantScopedMixin, Base):
     __tablename__ = "approval_drafts"
 
     id = Column(String(64), primary_key=True)
+    decision_id = Column(String(64), ForeignKey("switch_decisions.id"), nullable=True)
     title = Column(String(160), nullable=False)
     category = Column(String(64), nullable=False)
     po_number = Column(String(32), nullable=False)
@@ -151,6 +187,14 @@ class ApprovalDraftRecord(TenantScopedMixin, Base):
     financial_summary = Column(String(255), nullable=False)
     requires_price_masking = Column(Boolean, nullable=False, default=True)
     requires_md_approval = Column(Boolean, nullable=False, default=True)
+    version = Column(Integer, nullable=False, default=1)
+    co2e_tonnes = Column(Float, nullable=False, default=2.5)
+    co2e_km = Column(Float, nullable=False, default=7500.0)
+    co2e_avoided_exact_tonnes = Column(Float, nullable=False, default=11.025)
+    co2e_avoided_tonnes = Column(Float, nullable=False, default=11.03)
+    audit_hash = Column(String(64), nullable=True)
+    decided_at = Column(String(32), nullable=True)
+    decided_by = Column(String(64), nullable=True)
     locked_at = Column(String(32), nullable=True)
 
 

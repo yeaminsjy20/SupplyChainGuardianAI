@@ -1,18 +1,35 @@
+import json
+import os
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db.models import (
     ApprovalDraftRecord,
+    AuditLogRecord,
     BomItem,
+    ChallanUpload,
     Factory,
     PurchaseOrder,
+    StockLedgerEvent,
     Supplier,
     SupplierDelivery,
+    SwitchDecision,
 )
 from app.db.session import append_audit_log, init_db, scoped_session
 
+SCENARIO_PATH = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "..", "fixtures", "scenario.json")
+)
+
+
+def load_scenario() -> dict:
+    with open(SCENARIO_PATH, encoding="utf-8") as fp:
+        return json.load(fp)
+
+
+SCENARIO = load_scenario()
 DEMO_FID = settings.demo_factory_id
-OTHER_FID = "fac-narayanganj-apparel-002"
+OTHER_FID = SCENARIO["competitor_factory"]["id"]
 
 
 def seed_database(db: Session | None = None) -> None:
@@ -24,13 +41,38 @@ def seed_database(db: Session | None = None) -> None:
         _seed_impl(s)
 
 
+def reset_demo_database() -> None:
+    """Clear all seeded/session tables and reseed cleanly from scenario.json (DEMO_MODE only)."""
+    init_db()
+    with scoped_session() as db:
+        for model in (
+            StockLedgerEvent,
+            ChallanUpload,
+            AuditLogRecord,
+            ApprovalDraftRecord,
+            SwitchDecision,
+            SupplierDelivery,
+            BomItem,
+            PurchaseOrder,
+            Supplier,
+            Factory,
+        ):
+            db.query(model).execution_options(bypass_tenant_scope=True).delete()
+        db.commit()
+        _seed_impl(db)
+
+
 def _seed_impl(db: Session) -> None:
     if db.query(Factory).filter(Factory.id == DEMO_FID).first():
         return
 
+    po409 = SCENARIO["po_409"]
+    fac = SCENARIO["factory"]
+    comp = SCENARIO["competitor_factory"]
+
     db.add_all([
-        Factory(id=DEMO_FID, name="Gazipur Knit Ltd.", epz_zone="Gazipur", bgmea_reg_no="BGMEA-4821"),
-        Factory(id=OTHER_FID, name="Narayanganj Tex Ltd.", epz_zone="Narayanganj", bgmea_reg_no="BGMEA-9104"),
+        Factory(id=DEMO_FID, name=fac["name"], epz_zone=fac["epz_zone"], bgmea_reg_no=fac["bgmea_reg_no"]),
+        Factory(id=OTHER_FID, name=comp["name"], epz_zone="Narayanganj", bgmea_reg_no="BGMEA-9104"),
     ])
 
     db.add_all([
@@ -50,7 +92,7 @@ def _seed_impl(db: Session) -> None:
             id="mill-c", factory_id=DEMO_FID, global_supplier_key="sup-mill-c",
             name="Mill C (Savartex Reserve)", location="Savar EPZ",
             specialty="Buyer-Approved Backup 30s Combed Yarn", buyer_approved=True,
-            ud_lead_time_days=2, moq_kg=1500, monthly_capacity_kg=30000, active_days=410,
+            ud_lead_time_days=2, moq_kg=po409["mill_c_moq_kg"], monthly_capacity_kg=30000, active_days=410,
         ),
         Supplier(
             id="dyeing-d", factory_id=DEMO_FID, global_supplier_key="sup-dyeing-d",
@@ -60,14 +102,15 @@ def _seed_impl(db: Session) -> None:
         ),
     ])
 
-    # Seed POs for Gazipur Knit + 1 secret PO for Narayanganj Tex (for tenant isolation test)
+    # Seed 4 Gazipur Knit POs + 1 secret competitor PO #999 (for tenant isolation verification)
     db.add_all([
         PurchaseOrder(
-            id="po-409", factory_id=DEMO_FID, po_number="PO #409", buyer_code="Buyer-EU-07",
+            id="po-409", factory_id=DEMO_FID, po_number=po409["po_number"], buyer_code=po409["buyer_code"],
             supplier_name="Supplier B (Gazipur)", style="10,000 T-shirts · 180 GSM Combed",
-            qty=10000, etd="2026-12-13", days_to_cutoff=9, vessel_name="MV Chattogram Express V.14",
-            bom_readiness_pct=58, status="At Risk", risk="critical",
-            air_freight_risk_usd=28000.0, unit_price_usd=4.85, cm_cost_usd=1.12,
+            qty=po409["qty"], etd=po409["etd"], days_to_cutoff=po409["days_to_cutoff"],
+            vessel_name="MV Chattogram Express V.14",
+            bom_readiness_pct=po409["bom_readiness_pct"], status="At Risk", risk="critical",
+            air_freight_risk_usd=po409["air_freight_risk_usd"], unit_price_usd=4.85, cm_cost_usd=1.12,
             notes="1,400 kg combed cotton yarn deficit hidden by unlogged paper challans.",
         ),
         PurchaseOrder(
@@ -76,7 +119,7 @@ def _seed_impl(db: Session) -> None:
             qty=8500, etd="2026-12-15", days_to_cutoff=11, vessel_name="MV Bengal Horizon V.08",
             bom_readiness_pct=68, status="Cut-Off Watch", risk="critical",
             air_freight_risk_usd=19500.0, unit_price_usd=6.40, cm_cost_usd=1.48,
-            notes="Collar rib trim pending dyeing confirmation.",
+            notes="Collar rib trim pending dyeing confirmation; compatible 30s cotton reserve eligible.",
         ),
         PurchaseOrder(
             id="po-415", factory_id=DEMO_FID, po_number="PO #415", buyer_code="Buyer-UK-03",
@@ -95,7 +138,7 @@ def _seed_impl(db: Session) -> None:
             notes="#5 Nylon zipper lot pending customs release.",
         ),
         PurchaseOrder(
-            id="po-999-other", factory_id=OTHER_FID, po_number="PO #999", buyer_code="Buyer-EU-07",
+            id="po-999-other", factory_id=OTHER_FID, po_number=comp["secret_po_number"], buyer_code="Buyer-EU-07",
             supplier_name="Mill A (Narayanganj Spinners)", style="Secret Competitor Factory Order",
             qty=5000, etd="2026-12-20", days_to_cutoff=16, vessel_name="MV Meghna Star V.03",
             bom_readiness_pct=95, status="Ready to Ship", risk="healthy",
@@ -108,71 +151,90 @@ def _seed_impl(db: Session) -> None:
         BomItem(
             id="bom-yarn", factory_id=DEMO_FID, po_number="PO #409",
             material="Combed Cotton Yarn (30s)", spec="180 GSM · 200 g base + wastage",
-            unit="kg", is_yarn=True, po_qty=10000, grams_per_unit=200, wastage_pct=10.0,
-            on_hand=1400, allocated=600, unit_price_usd=3.20, cm_impact_usd=0.42,
+            unit="kg", is_yarn=True, po_qty=po409["qty"], grams_per_unit=po409["grams_per_unit"],
+            wastage_pct=po409["wastage_pct"], on_hand=po409["on_hand_kg"], allocated=po409["allocated_kg"],
+            unit_price_usd=3.20, cm_impact_usd=0.42,
         ),
         BomItem(
             id="bom-zipper", factory_id=DEMO_FID, po_number="PO #409",
             material="Zipper (#5 Nylon Neck Trim)", spec="DTM Black · YKK Spec",
-            unit="pcs", is_yarn=False, po_qty=10000, wastage_pct=2.0, fixed_required=10200,
+            unit="pcs", is_yarn=False, po_qty=po409["qty"], wastage_pct=2.0, fixed_required=10200,
             on_hand=11500, allocated=1200, unit_price_usd=0.18, cm_impact_usd=0.08,
         ),
         BomItem(
             id="bom-button", factory_id=DEMO_FID, po_number="PO #409",
             material="Button (18L Recycled Resin)", spec="2-hole matte finish",
-            unit="pcs", is_yarn=False, po_qty=10000, wastage_pct=3.0, fixed_required=10300,
+            unit="pcs", is_yarn=False, po_qty=po409["qty"], wastage_pct=3.0, fixed_required=10300,
             on_hand=12000, allocated=1500, unit_price_usd=0.04, cm_impact_usd=0.03,
+        ),
+        # Real yarn line on PO #412 (needed for B2 MOQ buffer reallocation)
+        BomItem(
+            id="bom-412-yarn", factory_id=DEMO_FID, po_number="PO #412",
+            material="Combed Cotton Yarn (30s)", spec="210 GSM Pique · compatible 30s lot",
+            unit="kg", is_yarn=True, po_qty=8500, grams_per_unit=210, wastage_pct=10.0,
+            on_hand=1500, allocated=200, unit_price_usd=3.25, cm_impact_usd=0.45,
         ),
     ])
 
-    # Historical deliveries for XGBoost training (24 rows across 3 mature suppliers + 3 for Dyeing House D)
     deliveries = []
-    # Supplier B: high variance, high lateness -> mostly late
+    # Dated synthetic deliveries strictly prior to scenario reference_date (2026-12-04)
     for i, late in enumerate([1, 1, 0, 1, 1, 0, 1, 1]):
+        day = 2 + i * 3
+        promised = f"2026-11-{day:02d}"
+        delivered = f"2026-11-{min(30, day + (5 if late else 0)):02d}"
         deliveries.append(
             SupplierDelivery(
                 id=f"del-b-{i}", factory_id=DEMO_FID, supplier_id="supplier-b",
                 global_supplier_key="sup-b-gazipur", lead_time_variance=4.2 + (i % 3) * 0.6,
                 recent_lateness_6=0.67, po_load_ratio=0.88, monsoon_peak=1,
                 is_late=late, delay_days=5 if late else 0,
+                promised_on=promised, delivered_on=delivered,
             )
         )
-    # Mill C: low variance, low lateness -> on time
     for i in range(8):
+        day = 2 + i * 3
+        promised = f"2026-11-{day:02d}"
         deliveries.append(
             SupplierDelivery(
                 id=f"del-c-{i}", factory_id=DEMO_FID, supplier_id="mill-c",
                 global_supplier_key="sup-mill-c", lead_time_variance=0.4 + (i % 2) * 0.2,
                 recent_lateness_6=0.0, po_load_ratio=0.45, monsoon_peak=0,
                 is_late=0, delay_days=0,
+                promised_on=promised, delivered_on=promised,
             )
         )
-    # Mill A: mostly on time
     for i, late in enumerate([0, 0, 0, 1, 0, 0, 0, 0]):
+        day = 2 + i * 3
+        promised = f"2026-11-{day:02d}"
+        delivered = f"2026-11-{min(30, day + (1 if late else 0)):02d}"
         deliveries.append(
             SupplierDelivery(
                 id=f"del-a-{i}", factory_id=DEMO_FID, supplier_id="mill-a",
                 global_supplier_key="sup-mill-a", lead_time_variance=0.9 + (i % 2) * 0.3,
                 recent_lateness_6=0.12, po_load_ratio=0.58, monsoon_peak=0,
                 is_late=late, delay_days=1 if late else 0,
+                promised_on=promised, delivered_on=delivered,
             )
         )
-    # Dyeing House D: only 3 deliveries (<5 and active_days=38 <60 -> triggers cold-start rule fallback)
     for i, late in enumerate([0, 1, 0]):
+        day = 10 + i * 6
+        promised = f"2026-11-{day:02d}"
+        delivered = f"2026-11-{min(30, day + (2 if late else 0)):02d}"
         deliveries.append(
             SupplierDelivery(
                 id=f"del-d-{i}", factory_id=DEMO_FID, supplier_id="dyeing-d",
                 global_supplier_key="sup-dyeing-d", lead_time_variance=2.1,
                 recent_lateness_6=0.33, po_load_ratio=0.65, monsoon_peak=1,
                 is_late=late, delay_days=2 if late else 0,
+                promised_on=promised, delivered_on=delivered,
             )
         )
-    # Only 2 factories contributing to sup-b-gazipur (< 5 -> k-anonymity stays LOCKED)
     deliveries.append(
         SupplierDelivery(
             id="del-other-1", factory_id=OTHER_FID, supplier_id="supplier-b-2",
             global_supplier_key="sup-b-gazipur", lead_time_variance=3.5,
             recent_lateness_6=0.5, po_load_ratio=0.8, monsoon_peak=1, is_late=1, delay_days=4,
+            promised_on="2026-11-12", delivered_on="2026-11-16",
         )
     )
     db.add_all(deliveries)
@@ -209,6 +271,6 @@ def _seed_impl(db: Session) -> None:
 
     append_audit_log(
         db, DEMO_FID, "system", "System", "Seeded Demo Control Tower",
-        "Gazipur Knit Ltd. PO #409 Switch Package initialized",
+        f"Gazipur Knit Ltd. scenario {SCENARIO['scenario_version']} (as of {SCENARIO['reference_date']})",
     )
     db.commit()

@@ -1,3 +1,5 @@
+import json
+import os
 import numpy as np
 from sqlalchemy import func
 from sqlalchemy.orm import Session
@@ -14,48 +16,59 @@ FEATURE_NAMES = [
     "Monsoon / peak season",
 ]
 
+_BACKEND_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+MODEL_ARTIFACT_PATH = os.path.join(_BACKEND_DIR, "models", "delay_xgb.json")
+METRICS_ARTIFACT_PATH = os.path.join(_BACKEND_DIR, "models", "delay_xgb_metrics.json")
+
+_CACHED_MODEL: XGBClassifier | None = None
+_CACHED_METRICS: dict | None = None
+
+
+def load_delay_model() -> tuple[XGBClassifier | None, dict]:
+    """Load the pre-trained offline XGBoost booster once (never fits during GET requests)."""
+    global _CACHED_MODEL, _CACHED_METRICS
+    if _CACHED_MODEL is not None and _CACHED_METRICS is not None:
+        return _CACHED_MODEL, _CACHED_METRICS
+
+    metrics: dict = {
+        "data_source": "synthetic_demo_history",
+        "sufficient": False,
+        "feature_importance": [
+            {"feature": "Lead-time variance", "weightPct": 38.0},
+            {"feature": "Recent lateness (last 6)", "weightPct": 31.0},
+            {"feature": "PO size vs capacity", "weightPct": 19.0},
+            {"feature": "Monsoon / peak season", "weightPct": 12.0},
+        ],
+    }
+    if os.path.exists(METRICS_ARTIFACT_PATH):
+        try:
+            with open(METRICS_ARTIFACT_PATH, encoding="utf-8") as fp:
+                metrics = json.load(fp)
+        except Exception:
+            pass
+
+    if os.path.exists(MODEL_ARTIFACT_PATH):
+        clf = XGBClassifier()
+        clf.load_model(MODEL_ARTIFACT_PATH)
+        _CACHED_MODEL = clf
+        _CACHED_METRICS = metrics
+        return _CACHED_MODEL, _CACHED_METRICS
+
+    _CACHED_METRICS = metrics
+    return None, metrics
+
 
 def score_suppliers_xgboost(db: Session, factory_id: str) -> dict:
     """
-    Trains an XGBoost supplier delay classifier on verified factory delivery history,
+    Scores suppliers using the pre-trained offline XGBoost artifact (`backend/models/delay_xgb.json`),
     enforcing the <60-day / <5-delivery deterministic cold-start fallback for new vendors.
+    Never calls `.fit()` at request time.
     """
     suppliers = db.query(Supplier).filter(Supplier.factory_id == factory_id).all()
     deliveries = db.query(SupplierDelivery).filter(SupplierDelivery.factory_id == factory_id).all()
 
-    X_rows = []
-    y_rows = []
-    for d in deliveries:
-        X_rows.append([d.lead_time_variance, d.recent_lateness_6, d.po_load_ratio, float(d.monsoon_peak)])
-        y_rows.append(int(d.is_late))
-
-    model = None
-    feature_importance = [
-        {"feature": "Lead-time variance", "weightPct": 38},
-        {"feature": "Recent lateness (last 6)", "weightPct": 31},
-        {"feature": "PO size vs capacity", "weightPct": 19},
-        {"feature": "Monsoon / peak season", "weightPct": 12},
-    ]
-
-    if len(X_rows) >= 8 and len(set(y_rows)) >= 2:
-        X = np.array(X_rows, dtype=np.float32)
-        y = np.array(y_rows, dtype=np.int32)
-        model = XGBClassifier(
-            n_estimators=24,
-            max_depth=3,
-            learning_rate=0.15,
-            subsample=0.9,
-            eval_metric="logloss",
-            random_state=42,
-        )
-        model.fit(X, y)
-        raw_imp = model.feature_importances_
-        total_imp = float(np.sum(raw_imp))
-        if total_imp > 0:
-            feature_importance = [
-                {"feature": name, "weightPct": round(float(val / total_imp) * 100, 1)}
-                for name, val in zip(FEATURE_NAMES, raw_imp)
-            ]
+    model, metrics = load_delay_model()
+    feature_importance = metrics.get("feature_importance", [])
 
     scored = []
     for sup in suppliers:
@@ -94,13 +107,23 @@ def score_suppliers_xgboost(db: Session, factory_id: str) -> dict:
             "buyer_approved": sup.buyer_approved,
             "ud_lead_time_days": sup.ud_lead_time_days,
             "moq_kg": sup.moq_kg,
-            "rule_based_fallback": cold_start,
+            "rule_based_fallback": cold_start or (model is None),
             "verdict": verdict.value,
             "directive": CANONICAL_VERDICT_DIRECTIVE_MAP[verdict].value,
         })
 
     return {
-        "model_engine": "XGBoost + <60d Cold-Start Guard",
+        "model_engine": "XGBoost (saved artifact) + <60d Cold-Start Guard" if model is not None else "Rule-Only Fallback",
+        "model_artifact": "backend/models/delay_xgb.json" if model is not None else None,
+        "data_source": "synthetic_demo_history",
+        "metrics": {
+            "sufficient": bool(metrics.get("sufficient", False)),
+            "total_rows": metrics.get("total_rows", len(deliveries)),
+            "holdout_precision": metrics.get("holdout_precision"),
+            "holdout_recall": metrics.get("holdout_recall"),
+            "holdout_f1": metrics.get("holdout_f1"),
+            "sufficiency_note": metrics.get("sufficiency_note", "Synthetic demo rows."),
+        },
         "suppliers": scored,
         "feature_importance": feature_importance,
     }
