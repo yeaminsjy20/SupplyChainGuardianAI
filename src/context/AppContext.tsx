@@ -10,6 +10,9 @@ import {
   type AuditLogEntry,
 } from '../data/approvals';
 import { bomRequired, co2eAvoided, deficit, feasibility, formatCurrency, switchNetSavings } from '../lib/calc';
+import type { SupplierProfile } from '../data/suppliers';
+import { loadLiveSnapshot, type LiveSnapshot } from '../api/liveSync';
+import { demoSwitch } from '../api/client';
 
 export const BUYING_HOUSE_BUYER_SCOPE = 'Buyer-EU-07';
 const UI_PREFS_KEY = 'scg_ui_prefs_v1';
@@ -63,6 +66,11 @@ interface AppState {
   ledgerRows: LedgerEntry[];
   toasts: ToastMessage[];
   apiMode: 'live' | 'offline';
+  savedDecisionId: string | null;
+  approvalVersions: Record<string, number>;
+  liveSuppliers: SupplierProfile[] | null;
+  liveFeatureImportance: { feature: string; weightPct: number }[] | null;
+  modelNote: string | null;
 }
 
 export const DEFAULT_SWITCH_INPUTS: SwitchInputs = {
@@ -113,6 +121,11 @@ function buildInitialState(prefs?: { language: Language; sidebarCollapsed: boole
     ledgerRows: [],
     toasts: [],
     apiMode: 'offline',
+    savedDecisionId: null,
+    approvalVersions: {},
+    liveSuppliers: null,
+    liveFeatureImportance: null,
+    modelNote: null,
   };
 }
 
@@ -135,6 +148,9 @@ type Action =
     }
   | { type: 'ADD_AUDIT_LOG'; payload: Omit<AuditLogEntry, 'id' | 'timestamp'> }
   | { type: 'ADD_LEDGER_ROW'; payload: Omit<LedgerEntry, 'id' | 'verifiedAt'> }
+  | { type: 'RECORD_LEDGER_ROW'; payload: Omit<LedgerEntry, 'id' | 'verifiedAt'> }
+  | { type: 'SET_SAVED_DECISION'; payload: string | null }
+  | { type: 'HYDRATE_LIVE'; payload: LiveSnapshot }
   | { type: 'ADD_TOAST'; payload: ToastMessage }
   | { type: 'DISMISS_TOAST'; payload: string }
   | { type: 'RESET_DEMO' };
@@ -179,12 +195,28 @@ function appReducer(state: AppState, action: Action): AppState {
       return { ...state, language: action.payload };
     case 'TOGGLE_LANGUAGE':
       return { ...state, language: state.language === 'en' ? 'bn' : 'en' };
-    case 'SET_ROLE':
+    case 'SET_ROLE': {
+      const nextRole = action.payload;
+      const restoreOfflineDrafts =
+        state.role === 'Buying House' && nextRole !== 'Buying House' && state.approvals.length === 0;
       return {
         ...state,
-        role: action.payload,
-        buyerScope: action.payload === 'Buying House' ? BUYING_HOUSE_BUYER_SCOPE : null,
+        role: nextRole,
+        buyerScope: nextRole === 'Buying House' ? BUYING_HOUSE_BUYER_SCOPE : null,
+        approvals:
+          nextRole === 'Buying House'
+            ? []
+            : restoreOfflineDrafts
+              ? INITIAL_APPROVAL_DRAFTS.map((draft) => ({ ...draft }))
+              : state.approvals,
+        liveSuppliers: null,
+        pos: state.pos.map((po) =>
+          nextRole === 'Buying House'
+            ? { ...po, airFreightRiskUsd: 0, unitPriceUsd: 0, cmCostUsd: 0 }
+            : po,
+        ),
       };
+    }
     case 'SET_API_MODE':
       return { ...state, apiMode: action.payload };
     case 'TOGGLE_SIDEBAR':
@@ -461,6 +493,33 @@ Please confirm waiver approval so our compliance team can finalize the UD amendm
         ...state,
         toasts: state.toasts.filter((t) => t.id !== action.payload),
       };
+    case 'RECORD_LEDGER_ROW': {
+      if (state.ledgerRows.some((row) => row.challanNo === action.payload.challanNo)) return state;
+      return {
+        ...state,
+        ledgerRows: [
+          { ...action.payload, id: makeId('led'), verifiedAt: nowStamp() },
+          ...state.ledgerRows,
+        ],
+      };
+    }
+    case 'SET_SAVED_DECISION':
+      return { ...state, savedDecisionId: action.payload };
+    case 'HYDRATE_LIVE': {
+      const snap = action.payload;
+      return {
+        ...state,
+        apiMode: 'live',
+        pos: snap.pos,
+        bomByPo: { ...state.bomByPo, ...snap.bomByPo },
+        approvals: snap.approvals,
+        approvalVersions: snap.approvalVersions,
+        switchInputs: { ...state.switchInputs, deficitKg: snap.deficitKg },
+        liveSuppliers: snap.suppliers,
+        liveFeatureImportance: snap.featureImportance,
+        modelNote: snap.modelNote,
+      };
+    }
     case 'RESET_DEMO':
       return buildInitialState({ language: state.language, sidebarCollapsed: state.sidebarCollapsed });
     default:
@@ -475,6 +534,7 @@ interface AppContextValue {
   isBuyingHouse: boolean;
   isFactoryMd: boolean;
   pushToast: (toast: Omit<ToastMessage, 'id'>) => void;
+  refreshLive: () => Promise<boolean>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -498,6 +558,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [state.language, state.sidebarCollapsed]);
 
+  const roleRef = React.useRef(state.role);
+  const bomRef = React.useRef(state.bomByPo);
+  roleRef.current = state.role;
+  bomRef.current = state.bomByPo;
+
+  const refreshLive = useCallback(async () => {
+    const login = await demoSwitch(roleRef.current);
+    if (!login.ok) {
+      dispatch({ type: 'SET_API_MODE', payload: 'offline' });
+      return false;
+    }
+    const snapshot = await loadLiveSnapshot(roleRef.current, bomRef.current['PO #409'] ?? []);
+    if (!snapshot) {
+      dispatch({ type: 'SET_API_MODE', payload: 'offline' });
+      return false;
+    }
+    dispatch({ type: 'HYDRATE_LIVE', payload: snapshot });
+    return true;
+  }, []);
+
   const pushToast = useCallback((toast: Omit<ToastMessage, 'id'>) => {
     const id = makeId('toast');
     dispatch({ type: 'ADD_TOAST', payload: { ...toast, id } });
@@ -511,7 +591,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const isFactoryMd = state.role === 'Factory MD';
 
   return (
-    <AppContext.Provider value={{ state, dispatch, t, isBuyingHouse, isFactoryMd, pushToast }}>
+    <AppContext.Provider value={{ state, dispatch, t, isBuyingHouse, isFactoryMd, pushToast, refreshLive }}>
       {children}
     </AppContext.Provider>
   );

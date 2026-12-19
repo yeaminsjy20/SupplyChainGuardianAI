@@ -13,7 +13,7 @@ import {
 import { useApp } from '../context/AppContext';
 import type { ApprovalStatus } from '../data/approvals';
 import { Badge, Button, Card, LockedPanel } from '../components/ui';
-import { getApiBase } from '../api/client';
+import { decideApproval, downloadApprovalPdf, patchApproval } from '../api/client';
 
 const STATUS_BADGE: Record<ApprovalStatus, 'amber' | 'green' | 'red' | 'neutral' | 'teal'> = {
   Pending: 'amber',
@@ -24,9 +24,46 @@ const STATUS_BADGE: Record<ApprovalStatus, 'amber' | 'green' | 'red' | 'neutral'
 };
 
 export const ApprovalsPage: React.FC = () => {
-  const { state, dispatch, t, isBuyingHouse, isFactoryMd, pushToast } = useApp();
+  const { state, dispatch, t, isBuyingHouse, isFactoryMd, pushToast, refreshLive } = useApp();
 
   const handleAction = (id: string, title: string, status: ApprovalStatus) => {
+    if (state.apiMode === 'live') {
+      void (async () => {
+        const draft = state.approvals.find((row) => row.id === id);
+        const version = state.approvalVersions[id] ?? 1;
+        if (draft) {
+          const patched = await patchApproval(id, {
+            subject: draft.subject,
+            body: draft.body,
+            version,
+          });
+          if (!patched.ok && patched.status !== 409) {
+            pushToast({
+              variant: 'error',
+              title: patched.offline ? 'API unavailable' : `Draft was not saved (${patched.status})`,
+              description: 'The decision was not recorded.',
+            });
+            return;
+          }
+        }
+        const decided = await decideApproval(id, status);
+        if (!decided.ok) {
+          pushToast({
+            variant: 'error',
+            title: decided.offline ? 'API unavailable' : `Decision blocked (${decided.status})`,
+            description: 'The draft status was not changed.',
+          });
+          return;
+        }
+        await refreshLive();
+        pushToast({
+          variant: status === 'Approved' ? 'success' : 'info',
+          title: `${title}: ${status}`,
+          description: `Audit hash ${decided.body.audit_hash.slice(0, 12)}…`,
+        });
+      })();
+      return;
+    }
     dispatch({ type: 'UPDATE_APPROVAL_DRAFT', payload: { id, status } });
     dispatch({
       type: 'ADD_AUDIT_LOG',
@@ -80,15 +117,29 @@ export const ApprovalsPage: React.FC = () => {
         </div>
         <div className="flex items-center gap-2">
           {state.apiMode === 'live' && (
-            <a
-              href={`${getApiBase()}/approvals/apr-waiver/pdf`}
-              target="_blank"
-              rel="noreferrer"
+            <button
+              type="button"
+              onClick={() => {
+                const waiver = state.approvals.find((draft) => draft.category === 'Buyer Mill-Waiver') ?? state.approvals[0];
+                if (!waiver) return;
+                void downloadApprovalPdf(waiver.id).then((result) => {
+                  if (!result.ok) {
+                    pushToast({
+                      variant: 'error',
+                      title: result.offline ? 'API unavailable' : `PDF failed (${result.status})`,
+                      description: 'The waiver PDF was not downloaded.',
+                    });
+                    return;
+                  }
+                  const url = URL.createObjectURL(result.body);
+                  window.open(url, '_blank', 'noopener,noreferrer');
+                });
+              }}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-xs font-semibold text-white"
             >
               <FileDown className="w-3.5 h-3.5" />
               Waiver &amp; Carbon PDF
-            </a>
+            </button>
           )}
           <Badge variant="teal">3 PO #409 Switch Drafts</Badge>
         </div>

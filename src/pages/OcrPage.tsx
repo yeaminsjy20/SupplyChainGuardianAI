@@ -10,11 +10,16 @@ import {
 } from 'lucide-react';
 import { CHALLAN_SAMPLES, type ChallanSample } from '../data/ocr';
 import { useApp } from '../context/AppContext';
+import { commitChallan, extractChallan, reviewChallan, uploadChallan } from '../api/client';
 import { formatCurrency, normalizeBanglaNumerals } from '../lib/calc';
 import { Badge, Button, Card, LockedPanel, Skeleton, Stepper, type StepItem } from '../components/ui';
 
 export const OcrPage: React.FC = () => {
-  const { state, dispatch, t, isBuyingHouse, pushToast } = useApp();
+  const { state, dispatch, t, isBuyingHouse, pushToast, refreshLive } = useApp();
+  const [pendingId, setPendingId] = useState<string | null>(null);
+  const [uploadNote, setUploadNote] = useState<string | null>(null);
+  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [needsReview, setNeedsReview] = useState(false);
   const [selectedSample, setSelectedSample] = useState<ChallanSample>(CHALLAN_SAMPLES[0]);
   const [stage, setStage] = useState<1 | 2 | 3>(3);
   const [animating, setAnimating] = useState(false);
@@ -26,6 +31,11 @@ export const OcrPage: React.FC = () => {
 
   const loadSample = (sample: ChallanSample) => {
     setSelectedSample(sample);
+    setPendingId(null);
+    setUploadNote(null);
+    setNeedsReview(false);
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(null);
     setPoRef(sample.poRef);
     setQty(sample.normalizedQty);
     setUnitPrice(sample.unitPriceUsd);
@@ -69,6 +79,10 @@ export const OcrPage: React.FC = () => {
   ];
 
   const handleVerifyCommit = () => {
+    if (state.apiMode === 'live') {
+      void commitLive();
+      return;
+    }
     if (state.ledgerRows.some((r) => r.challanNo === selectedSample.challanNo)) {
       pushToast({
         variant: 'warning',
@@ -106,6 +120,117 @@ export const OcrPage: React.FC = () => {
     });
   };
 
+  const commitLive = async () => {
+    if (!mathPasses || needsReview) {
+      pushToast({
+        variant: 'error',
+        title: needsReview ? 'Review required before commit' : 'Math gate blocked commit (422)',
+        description: needsReview
+          ? 'Correct the extracted fields, then commit. The upload is still waiting for review.'
+          : `Expected ${formatCurrency(expectedTotal)} (${qty} × $${unitPrice}), got $${totalUsd}. Fix the mismatching field first.`,
+      });
+      return;
+    }
+    let challanId = pendingId;
+    if (!challanId) {
+      const extracted = await extractChallan({
+        challan_no: selectedSample.challanNo,
+        po_number: poRef,
+        supplier_name: selectedSample.supplierEnglish,
+        material: selectedSample.materialEnglish,
+        raw_qty: selectedSample.banglaQtyRaw,
+        raw_unit_price: selectedSample.banglaUnitPriceRaw,
+        raw_total: selectedSample.banglaTotalRaw,
+        unit: selectedSample.unit,
+      });
+      if (!extracted.ok) {
+        pushToast({
+          variant: 'error',
+          title: extracted.offline ? 'API unavailable' : `Extract failed (${extracted.status})`,
+          description: 'The challan was not saved. Nothing was added to stock.',
+        });
+        return;
+      }
+      challanId = extracted.body.id;
+      setPendingId(challanId);
+    }
+    const reviewed = await reviewChallan(challanId, {
+      qty,
+      unit_price_usd: unitPrice,
+      total_usd: totalUsd,
+    });
+    if (!reviewed.ok) {
+      pushToast({
+        variant: 'error',
+        title: reviewed.offline ? 'API unavailable' : `Review failed (${reviewed.status})`,
+        description: 'Correct the quantity, price, and total before commit.',
+      });
+      return;
+    }
+    const committed = await commitChallan(challanId, {
+      qty,
+      unit_price_usd: unitPrice,
+      total_usd: totalUsd,
+    });
+    if (!committed.ok) {
+      pushToast({
+        variant: committed.status === 409 ? 'warning' : 'error',
+        title: committed.offline ? 'API unavailable' : `Commit blocked (${committed.status})`,
+        description:
+          committed.status === 409
+            ? 'This challan is already committed.'
+            : 'Stock was not changed.',
+      });
+      if (committed.status === 409) await refreshLive();
+      return;
+    }
+    dispatch({
+      type: 'RECORD_LEDGER_ROW',
+      payload: {
+        challanNo: committed.body.challan_no,
+        supplier: selectedSample.supplierEnglish,
+        poRef: committed.body.po_number,
+        material: selectedSample.materialEnglish,
+        qty,
+        unit: committed.body.unit,
+        totalUsd,
+      },
+    });
+    await refreshLive();
+    pushToast({
+      variant: 'success',
+      title: 'Stock ledger & PO BOM updated',
+      description: `${committed.body.challan_no} committed. Deficit is now ${committed.body.new_deficit_kg ?? 'unchanged'} kg.`,
+    });
+  };
+
+  const handleFile = async (file: File | undefined) => {
+    if (!file || state.apiMode !== 'live') return;
+    const uploaded = await uploadChallan(file, poRef);
+    if (!uploaded.ok) {
+      pushToast({
+        variant: 'error',
+        title: uploaded.offline ? 'API unavailable' : `Upload failed (${uploaded.status})`,
+        description:
+          uploaded.status === 415
+            ? 'Upload a PNG or JPEG. PDF is not enabled yet.'
+            : 'The file was not read.',
+      });
+      return;
+    }
+    setPendingId(uploaded.body.id);
+    setQty(uploaded.body.extracted_qty);
+    setUnitPrice(uploaded.body.extracted_unit_price_usd);
+    setTotalUsd(uploaded.body.extracted_total_usd);
+    setNeedsReview(Boolean(uploaded.body.needs_review));
+    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(URL.createObjectURL(file));
+    setUploadNote(
+      `${uploaded.body.id} · ${uploaded.body.engine ?? 'ocr'} · needs review: ${uploaded.body.needs_review ? 'yes' : 'no'}`,
+    );
+    setStage(3);
+  };
+
   return (
     <div className="space-y-5">
       {/* Header Label + Dropzone + Sample Buttons */}
@@ -116,7 +241,7 @@ export const OcrPage: React.FC = () => {
             <h2 className="text-base font-bold text-slate-900">
               Bangla/English Paper Challan Intake
             </h2>
-            <Badge variant="amber">Simulated OCR output</Badge>
+            <Badge variant="amber">{state.apiMode === 'live' ? 'Live API intake' : 'Simulated OCR output'}</Badge>
           </div>
           <Badge variant="teal" icon={<Languages className="w-3.5 h-3.5" />}>
             Bangla Numeral Normalization Active (১২০০ → 1200)
@@ -133,6 +258,20 @@ export const OcrPage: React.FC = () => {
             Select a sample challan below (or connect backend for live OpenCV + Vision OCR) to run
             deskew, extraction, and strict math-gate verification.
           </p>
+          {state.apiMode === 'live' && (
+            <label className="inline-flex items-center justify-center gap-2 pt-2 text-xs font-semibold text-slate-700">
+              <input
+                type="file"
+                accept="image/png,image/jpeg"
+                className="text-xs"
+                onChange={(event) => void handleFile(event.target.files?.[0])}
+              />
+            </label>
+          )}
+          {uploadNote && <p className="text-xs text-slate-600">{uploadNote}</p>}
+          {previewUrl && (
+            <img src={previewUrl} alt="Uploaded challan preview" className="mx-auto mt-2 max-h-48 rounded-lg border border-slate-200" />
+          )}
           <div className="flex flex-wrap justify-center gap-2 pt-2">
             {CHALLAN_SAMPLES.map((sample) => (
               <Button
@@ -286,7 +425,10 @@ export const OcrPage: React.FC = () => {
                   id="ocr-qty"
                   type="number"
                   value={qty}
-                  onChange={(e) => setQty(Math.max(0, Number(e.target.value)))}
+                  onChange={(e) => {
+                    setQty(Math.max(0, Number(e.target.value)));
+                    setNeedsReview(false);
+                  }}
                   className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 tabular-nums"
                 />
               </div>
@@ -306,7 +448,10 @@ export const OcrPage: React.FC = () => {
                     type="number"
                     step={0.01}
                     value={unitPrice}
-                    onChange={(e) => setUnitPrice(Math.max(0, Number(e.target.value)))}
+                    onChange={(e) => {
+                      setUnitPrice(Math.max(0, Number(e.target.value)));
+                      setNeedsReview(false);
+                    }}
                     className="w-full px-3 py-2 text-sm rounded-lg border border-slate-300 tabular-nums"
                   />
                 )}
@@ -327,7 +472,10 @@ export const OcrPage: React.FC = () => {
                     type="number"
                     step={0.01}
                     value={totalUsd}
-                    onChange={(e) => setTotalUsd(Math.max(0, Number(e.target.value)))}
+                    onChange={(e) => {
+                      setTotalUsd(Math.max(0, Number(e.target.value)));
+                      setNeedsReview(false);
+                    }}
                     className={`w-full px-3 py-2 text-sm rounded-lg border-2 tabular-nums ${
                       mathPasses
                         ? 'border-green-400 bg-green-50/40'
@@ -368,7 +516,7 @@ export const OcrPage: React.FC = () => {
               <Button
                 variant={mathPasses ? 'primary' : 'danger'}
                 onClick={handleVerifyCommit}
-                disabled={stage < 3}
+                disabled={stage < 3 || needsReview}
               >
                 {t.buttons.verifyLedger}
               </Button>
