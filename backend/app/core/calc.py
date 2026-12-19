@@ -64,28 +64,52 @@ def evaluate_switch(
     deadstock_kg = max(0, moq_kg - deficit_kg) if below_moq else 0
     buffer_days = days_to_cutoff - mill_delivery_day
 
-    if misses_cutoff:
+    if deficit_kg <= 0:
+        feasible = False
+        confidence_pct = 100
+        verdict = Verdict.NO_SHORTAGE
+    elif misses_cutoff:
+        feasible = False
         confidence_pct = 14
         verdict = Verdict.BLOCKED_CUTOFF
+    elif net_savings <= Decimal("0"):
+        feasible = False
+        confidence_pct = 35
+        verdict = Verdict.NOT_ECONOMICAL
     elif below_moq:
+        feasible = True
         confidence_pct = 71 if buffer_days <= 1 else 84 if buffer_days <= 3 else 92
         verdict = Verdict.FEASIBLE_WITH_DEADSTOCK
     else:
+        feasible = True
         confidence_pct = 71 if buffer_days <= 1 else 84 if buffer_days <= 3 else 92
         verdict = Verdict.SUPPORTED_APPROVED
 
-    co2e_avoided = round(max(0.0, tonnes) * max(0.0, km) * (602.0 - 14.0) / 1_000_000.0, 2)
+    co2e_exact = round(max(0.0, tonnes) * max(0.0, km) * (602.0 - 14.0) / 1_000_000.0, 4)
+    co2e_avoided = round(co2e_exact, 2)
 
     return {
-        "feasible": not misses_cutoff,
+        "feasible": feasible,
         "misses_cutoff": misses_cutoff,
         "mill_delivery_day": mill_delivery_day,
+        "mill_lead_days": mill_lead_days,
         "below_moq": below_moq,
         "deadstock_kg": deadstock_kg,
         "confidence_pct": confidence_pct,
         "effective_air_freight_usd": float(effective_air),
         "net_savings_usd": float(net_savings),
+        "co2e_avoided_exact_tonnes": co2e_exact,
         "co2e_avoided_tonnes": co2e_avoided,
+        "co2e_inputs": {
+            "tonnes": float(tonnes),
+            "km": float(km),
+            "air_g_per_tkm": 602,
+            "ocean_g_per_tkm": 14,
+        },
+        "cutoff_boundary_note": (
+            f"Simplified cut-off rule: ud_days ({ud_days}) + mill_lead_days ({mill_lead_days}) "
+            f"<= days_to_cutoff ({days_to_cutoff}); not a full vessel sailing schedule."
+        ),
         "verdict": verdict,
         "directive": CANONICAL_VERDICT_DIRECTIVE_MAP[verdict],
     }

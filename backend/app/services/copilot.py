@@ -140,72 +140,65 @@ def redact_before_llm(text: str, mask_prices: bool = True) -> str:
 def run_copilot_query(db: Session, user: AuthContext, query: str) -> dict:
     """
     Zero-SQLi Copilot:
-      - Maps query to 1 of 4 whitelisted parameterized ORM templates (no LLM-generated SQL).
-      - Retrieves RBAC-filtered (factory_id) contract citations from ChromaDB.
+      - Intent priority order: penalty/cut-off -> supplier/OTIF -> LC/UD -> deficit/BOM -> OUT_OF_SCOPE.
+      - Retrieves RBAC-filtered (factory_id) contract citations from ChromaDB using the user's query text,
+        accepting ONLY the clause allowed for the matched template (otherwise rag=None).
       - Fails closed with OUT_OF_SCOPE if unrecognized.
     """
     q = query.lower().strip()
     col = get_chroma_collection()
 
-    def retrieve_clause(search_text: str) -> dict:
+    def retrieve_allowed_clause(user_query_text: str, allowed_prefix: str) -> dict | None:
         res = col.query(
-            query_texts=[search_text],
-            n_results=1,
+            query_texts=[user_query_text],
+            n_results=min(4, max(1, col.count())),
             where={"factory_id": user.factory_id},
         )
-        if res["documents"] and res["documents"][0]:
-            meta = res["metadatas"][0][0]
-            doc = res["documents"][0][0]
-            return {
-                "clause_id": meta["clause_id"],
-                "document_name": meta["document_name"],
-                "page": meta["page"],
-                "excerpt": doc[:220] + ("..." if len(doc) > 220 else ""),
-                "full_source_text": doc,
-            }
-        return {
-            "clause_id": "No Indexed Clause",
-            "document_name": "N/A",
-            "page": 0,
-            "excerpt": "No contract clause indexed for this factory.",
-            "full_source_text": "",
-        }
+        docs = res.get("documents", [[]])[0]
+        metas = res.get("metadatas", [[]])[0]
+        for doc, meta in zip(docs, metas):
+            if str(meta.get("clause_id", "")).startswith(allowed_prefix):
+                return {
+                    "clause_id": meta["clause_id"],
+                    "document_name": meta["document_name"],
+                    "page": meta["page"],
+                    "excerpt": doc[:220] + ("..." if len(doc) > 220 else ""),
+                    "full_source_text": doc,
+                    "is_sample_clause": True,
+                }
+        return None
 
-    # Template 1: bom_deficit_by_po
-    if any(k in q for k in ("409", "deficit", "yarn", "bom")):
-        items = db.query(BomItem).filter(BomItem.po_number == "PO #409").all()
-        rows = []
-        yarn_def = 1400
-        yarn_free = 800
-        for it in items[:2]:
-            req = bom_required_kg(it.po_qty, it.grams_per_unit, it.wastage_pct) if it.is_yarn and it.grams_per_unit else (it.fixed_required or it.po_qty)
-            free = max(0, it.on_hand - it.allocated)
-            d = max(0, req - free)
-            if it.is_yarn:
-                yarn_def, yarn_free = d, free
-            rows.append([it.po_number, it.material, req, free, d])
+    # 1. Penalty & cut-off words BEFORE bare PO number (word-boundary safe)
+    if re.search(r"\b(?:penalty|penalties|cut-?off|miss|7\.2|liquidated)\b", q):
+        po = db.query(PurchaseOrder).filter(PurchaseOrder.po_number == "PO #409").first()
+        exposure_cell = "[REDACTED]" if user.is_buying_house else (f"${int(po.air_freight_risk_usd):,}" if po else "$28,000")
+        days_left = po.days_to_cutoff if po else 9
         summary = (
-            f"PO #409 requires 2,200 kg of 30s combed cotton yarn. Only {yarn_free:,} kg is unallocated free stock, "
-            f"creating a {yarn_def:,} kg deficit with Chattogram vessel cut-off in 9 days."
+            "Missing the Buyer-EU-07 Chattogram cut-off triggers §7.2 liquidated damages of 2%/day after 48h grace."
+            if user.is_buying_house
+            else f"Missing the Buyer-EU-07 Chattogram cut-off ({days_left} days left) triggers §7.2 liquidated damages of 2%/day after 48h grace, or forces {exposure_cell} emergency air-freight."
         )
         return {
             "verdict": Verdict.SUPPORTED_APPROVED.value,
             "directive": CANONICAL_VERDICT_DIRECTIVE_MAP[Verdict.SUPPORTED_APPROVED].value,
             "summary": redact_before_llm(summary, mask_prices=user.is_buying_house),
             "sql": {
-                "template_name": "bom_deficit_by_po",
-                "columns": ["PO #", "Material", "Required", "Free", "Deficit"],
-                "rows": rows,
+                "template_name": "po_cutoff_penalty_exposure",
+                "columns": ["PO #", "Buyer Code", "Cut-Off", "Air-Freight Exposure"],
+                "rows": [["PO #409", "Buyer-EU-07", f"{days_left} days", exposure_cell]],
             },
-            "rag": retrieve_clause("Section 4.1 Approved Mill Roster Mill C substitution"),
+            "rag": retrieve_allowed_clause(query, "§7.2"),
             "redacted_pre_llm": True,
         }
 
-    # Template 2: supplier_otif_last_6
-    if any(k in q for k in ("supplier", "on-time", "on time", "otif")):
+    # 2. Supplier / OTIF words (word-boundary safe: never matches "unrelated")
+    if re.search(r"\b(?:supplier|on[- ]time|otif|late|delay|delayed)\b", q):
         sups = db.query(Supplier).filter(Supplier.id.in_(["supplier-b", "mill-c"])).all()
         rows = [[s.name, f"{s.ud_lead_time_days}d UD", f"{s.moq_kg} kg", "Yes" if s.buyer_approved else "Waiver"] for s in sups]
-        summary = "Supplier B (Gazipur) has a 33% on-time rate (4 of last 6 deliveries late, risk 0.84, +5d slip), whereas buyer-approved Mill C runs at 96% OTIF."
+        summary = (
+            "Supplier B (Gazipur) logs recurring delays in the synthetic delivery history, "
+            "whereas buyer-approved Mill C (Savar EPZ) meets the 2-day UD lead window."
+        )
         return {
             "verdict": Verdict.SUPPORTED_APPROVED.value,
             "directive": CANONICAL_VERDICT_DIRECTIVE_MAP[Verdict.SUPPORTED_APPROVED].value,
@@ -215,34 +208,12 @@ def run_copilot_query(db: Session, user: AuthContext, query: str) -> dict:
                 "columns": ["Supplier", "UD Lead", "MOQ", "Buyer-Approved"],
                 "rows": rows,
             },
-            "rag": retrieve_clause("Section 5.4 Vendor SLA Escalation late deliveries"),
+            "rag": retrieve_allowed_clause(query, "§5.4"),
             "redacted_pre_llm": True,
         }
 
-    # Template 3: po_cutoff_penalty_exposure
-    if any(k in q for k in ("penalty", "cut-off", "cutoff", "miss", "7.2")):
-        po = db.query(PurchaseOrder).filter(PurchaseOrder.po_number == "PO #409").first()
-        exposure_cell = "[REDACTED]" if user.is_buying_house else (f"${int(po.air_freight_risk_usd):,}" if po else "$28,000")
-        summary = (
-            "Missing the Buyer-EU-07 Chattogram cut-off triggers §7.2 liquidated damages of 2%/day after 48h grace"
-            if user.is_buying_house
-            else "Missing the Buyer-EU-07 Chattogram cut-off triggers §7.2 liquidated damages of 2%/day after 48h grace, or forces $28,000 emergency air-freight."
-        )
-        return {
-            "verdict": Verdict.SUPPORTED_APPROVED.value,
-            "directive": CANONICAL_VERDICT_DIRECTIVE_MAP[Verdict.SUPPORTED_APPROVED].value,
-            "summary": redact_before_llm(summary, mask_prices=user.is_buying_house),
-            "sql": {
-                "template_name": "po_cutoff_penalty_exposure",
-                "columns": ["PO #", "Buyer Code", "Cut-Off", "Air-Freight Exposure"],
-                "rows": [["PO #409", "Buyer-EU-07", "9 days", exposure_cell]],
-            },
-            "rag": retrieve_clause("Section 7.2 Liquidated Damages 2% per day grace period"),
-            "redacted_pre_llm": True,
-        }
-
-    # Template 4: lc_validity_schedule
-    if any(k in q for k in ("lc", "expiry", "credit", "ud")):
+    # 3. LC / UD words
+    if re.search(r"\b(?:lc|expiry|credit|ud)\b", q):
         po = db.query(PurchaseOrder).filter(PurchaseOrder.po_number == "PO #409").first()
         lc_ref = po.lc_reference if po else "LC-BD-EU07-8841"
         lc_exp = po.lc_expiry_date if po else "2026-12-23"
@@ -256,7 +227,38 @@ def run_copilot_query(db: Session, user: AuthContext, query: str) -> dict:
                 "columns": ["LC Reference", "Buyer Code", "LC Expiry"],
                 "rows": [[lc_ref, "Buyer-EU-07", lc_exp]],
             },
-            "rag": retrieve_clause("Section 3.3 LC Utilization Declaration Alignment"),
+            "rag": retrieve_allowed_clause(query, "§3.3"),
+            "redacted_pre_llm": True,
+        }
+
+    # 4. Deficit / BOM / PO 409 words
+    if re.search(r"\b(?:409|deficit|yarn|bom|shortage)\b", q):
+        items = db.query(BomItem).filter(BomItem.po_number == "PO #409").all()
+        rows = []
+        yarn_req = 2200
+        yarn_def = 0
+        yarn_free = 0
+        for it in items[:2]:
+            req = bom_required_kg(it.po_qty, it.grams_per_unit, it.wastage_pct) if it.is_yarn and it.grams_per_unit else (it.fixed_required or it.po_qty)
+            free = max(0, it.on_hand - it.allocated)
+            d = max(0, req - free)
+            if it.is_yarn:
+                yarn_req, yarn_def, yarn_free = req, d, free
+            rows.append([it.po_number, it.material, req, free, d])
+        summary = (
+            f"PO #409 requires {yarn_req:,} kg of 30s combed cotton yarn. Current unallocated free stock is {yarn_free:,} kg, "
+            f"leaving a {yarn_def:,} kg deficit with Chattogram vessel cut-off in 9 days."
+        )
+        return {
+            "verdict": Verdict.SUPPORTED_APPROVED.value,
+            "directive": CANONICAL_VERDICT_DIRECTIVE_MAP[Verdict.SUPPORTED_APPROVED].value,
+            "summary": redact_before_llm(summary, mask_prices=user.is_buying_house),
+            "sql": {
+                "template_name": "bom_deficit_by_po",
+                "columns": ["PO #", "Material", "Required", "Free", "Deficit"],
+                "rows": rows,
+            },
+            "rag": retrieve_allowed_clause(query, "§4.1"),
             "redacted_pre_llm": True,
         }
 

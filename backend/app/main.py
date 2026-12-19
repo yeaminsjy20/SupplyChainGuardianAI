@@ -6,6 +6,7 @@ import uuid
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
+from sqlalchemy import update
 
 from app.config import settings
 from app.core.auth import (
@@ -19,13 +20,30 @@ from app.core.auth import (
 )
 from app.core.calc import bom_required_kg, evaluate_switch, to_decimal, verify_challan_math
 from app.core.contract import CANONICAL_VERDICT_DIRECTIVE_MAP, Verdict
-from app.db.models import ApprovalDraftRecord, BomItem, ChallanUpload, PurchaseOrder, StockLedgerEvent
-from app.db.seed import seed_database
+from app.db.models import (
+    ApprovalDraftRecord,
+    BomItem,
+    ChallanUpload,
+    PurchaseOrder,
+    StockLedgerEvent,
+    SwitchDecision,
+)
+from app.db.seed import SCENARIO, reset_demo_database, seed_database
 from app.db.session import append_audit_log, init_db, scoped_session
 from app.services.copilot import get_chroma_collection, run_copilot_query
-from app.services.ocr_pipeline import run_ocr_extraction, validate_and_sanitize_upload
+from app.services.ocr_pipeline import (
+    get_tesseract_languages,
+    run_image_ocr_extraction,
+    run_ocr_extraction,
+    validate_and_sanitize_upload,
+)
 from app.services.pdf_export import generate_waiver_and_carbon_pdf
-from app.services.risk_ml import get_k_anonymous_benchmarks, score_suppliers_xgboost
+from app.services.risk_ml import (
+    MODEL_ARTIFACT_PATH,
+    get_k_anonymous_benchmarks,
+    load_delay_model,
+    score_suppliers_xgboost,
+)
 from app.services.switch_milp import optimize_switch_milp
 
 app = FastAPI(title=settings.app_name, version="2.0.0")
@@ -62,8 +80,10 @@ async def security_headers_middleware(request: Request, call_next):
 
 @app.on_event("startup")
 def on_startup():
+    settings.validate_production_security()
     init_db()
     seed_database()
+    load_delay_model()
     get_chroma_collection()
 
 
@@ -78,13 +98,39 @@ def health_ready():
     with scoped_session() as db:
         po_count = db.query(PurchaseOrder).execution_options(bypass_tenant_scope=True).count()
     rag_count = get_chroma_collection().count()
+    model, _ = load_delay_model()
+    db_display = (
+        settings.database_url.split("///")[-1]
+        if settings.database_url.startswith("sqlite")
+        else "postgresql"
+    )
     return {
         "status": "ready",
         "database": "ok",
+        "database_file": db_display,
         "seeded_pos": po_count,
         "rag_chunks_indexed": rag_count,
+        "scenario_version": SCENARIO["scenario_version"],
+        "reference_date": SCENARIO["reference_date"],
         "ml_engine": "xgboost",
+        "model_artifact": "backend/models/delay_xgb.json" if model is not None else None,
+        "model_loaded": model is not None,
+        "tesseract_languages": get_tesseract_languages(),
         "optimizer": "scipy.optimize.milp",
+    }
+
+
+@app.post(f"{settings.api_prefix}/demo/reset")
+def demo_reset(user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD"))):
+    if not settings.demo_mode:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
+    reset_demo_database()
+    return {
+        "status": "reset",
+        "reset_by": user.role,
+        "scenario_version": SCENARIO["scenario_version"],
+        "reference_date": SCENARIO["reference_date"],
+        "po_409_deficit_kg": SCENARIO["po_409"]["deficit_kg"],
     }
 
 
@@ -223,6 +269,94 @@ def get_bom(po_number: str, user: AuthContext = Depends(require_roles("Merchandi
 
 
 # --- OCR Challan Intake & Hard 422 Math Gate (Merchandiser only) ---
+VALID_CHALLAN_UNITS = {"kg", "pcs"}
+
+
+def _validate_po_and_bom_line(db, po_number: str, unit: str) -> tuple[PurchaseOrder, BomItem]:
+    """Validate that po_number exists in factory scope and has a matching BOM line for unit."""
+    po = db.query(PurchaseOrder).filter(PurchaseOrder.po_number == po_number).first()
+    if not po:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Purchase order '{po_number}' not found in factory scope.",
+        )
+    if unit not in VALID_CHALLAN_UNITS:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Unsupported unit '{unit}'. Allowed units: kg, pcs.",
+        )
+    if unit == "kg":
+        bom_item = (
+            db.query(BomItem)
+            .filter(BomItem.po_number == po_number, BomItem.is_yarn == True, BomItem.unit == "kg")  # noqa: E712
+            .first()
+        )
+    else:
+        bom_item = (
+            db.query(BomItem)
+            .filter(BomItem.po_number == po_number, BomItem.unit == unit)
+            .first()
+        )
+    if not bom_item:
+        raise HTTPException(
+            status_code=422,
+            detail=f"No BOM line with unit '{unit}' exists for {po_number}.",
+        )
+    return po, bom_item
+
+
+def _persist_pending_challan(
+    db,
+    factory_id: str,
+    challan_no: str,
+    po_number: str,
+    supplier_name: str,
+    material: str,
+    unit: str,
+    extracted_qty: float,
+    extracted_unit_price_usd: float,
+    extracted_total_usd: float,
+    math_gate_passed: bool,
+    needs_review: bool = False,
+    ocr_engine: str = "manual_json",
+) -> str:
+    existing = db.query(ChallanUpload).filter(ChallanUpload.challan_no == challan_no).first()
+    if existing and existing.status == "committed":
+        raise HTTPException(status_code=409, detail=f"Challan {challan_no} already committed.")
+    if existing:
+        existing.po_number = po_number
+        existing.supplier_name = supplier_name
+        existing.material = material
+        existing.unit = unit
+        existing.extracted_qty = extracted_qty
+        existing.extracted_unit_price_usd = extracted_unit_price_usd
+        existing.extracted_total_usd = extracted_total_usd
+        existing.math_gate_passed = math_gate_passed
+        existing.needs_review = needs_review
+        existing.ocr_engine = ocr_engine
+        return existing.id
+    challan_id = f"ch-{uuid.uuid4().hex[:8]}"
+    db.add(
+        ChallanUpload(
+            id=challan_id,
+            factory_id=factory_id,
+            challan_no=challan_no,
+            po_number=po_number,
+            supplier_name=supplier_name,
+            material=material,
+            unit=unit,
+            extracted_qty=extracted_qty,
+            extracted_unit_price_usd=extracted_unit_price_usd,
+            extracted_total_usd=extracted_total_usd,
+            math_gate_passed=math_gate_passed,
+            needs_review=needs_review,
+            ocr_engine=ocr_engine,
+            status="pending_review",
+        )
+    )
+    return challan_id
+
+
 class ChallanExtractRequest(BaseModel):
     challan_no: str
     po_number: str = "PO #409"
@@ -251,63 +385,153 @@ def extract_challan_json(
         unit=req.unit,
     )
     with scoped_session(user.factory_id) as db:
-        existing = db.query(ChallanUpload).filter(ChallanUpload.challan_no == req.challan_no).first()
-        if existing and existing.status == "committed":
-            raise HTTPException(status_code=409, detail=f"Challan {req.challan_no} already committed.")
-        if existing:
-            existing.extracted_qty = res["extracted_qty"]
-            existing.extracted_unit_price_usd = res["extracted_unit_price_usd"]
-            existing.extracted_total_usd = res["extracted_total_usd"]
-            existing.math_gate_passed = res["math_gate_passed"]
-            challan_id = existing.id
-        else:
-            challan_id = f"ch-{uuid.uuid4().hex[:8]}"
-            db.add(
-                ChallanUpload(
-                    id=challan_id,
-                    factory_id=user.factory_id,
-                    challan_no=req.challan_no,
-                    po_number=req.po_number,
-                    supplier_name=req.supplier_name,
-                    material=req.material,
-                    unit=req.unit,
-                    extracted_qty=res["extracted_qty"],
-                    extracted_unit_price_usd=res["extracted_unit_price_usd"],
-                    extracted_total_usd=res["extracted_total_usd"],
-                    math_gate_passed=res["math_gate_passed"],
-                    status="pending_review",
-                )
-            )
+        _validate_po_and_bom_line(db, req.po_number, req.unit)
+        challan_id = _persist_pending_challan(
+            db=db,
+            factory_id=user.factory_id,
+            challan_no=req.challan_no,
+            po_number=req.po_number,
+            supplier_name=req.supplier_name,
+            material=req.material,
+            unit=req.unit,
+            extracted_qty=res["extracted_qty"],
+            extracted_unit_price_usd=res["extracted_unit_price_usd"],
+            extracted_total_usd=res["extracted_total_usd"],
+            math_gate_passed=res["math_gate_passed"],
+        )
         db.commit()
-    return {"id": challan_id, **res}
+    return {"id": challan_id, "needs_review": not res["math_gate_passed"], **res}
 
 
 @app.post(f"{settings.api_prefix}/ocr/challans")
 async def upload_challan_file(
     file: UploadFile | None = File(default=None),
-    challan_no: str = Form(default="CH-2026-UPLOAD"),
+    challan_no: str | None = Form(default=None),
     po_ref: str = Form(default="PO #409"),
-    raw_qty: str = Form(default="১২০০"),
-    raw_unit_price: str = Form(default="৩.২০"),
-    raw_total: str = Form(default="৩,৮৪০.০০"),
+    unit: str = Form(default="kg"),
+    supplier_name: str = Form(default="Supplier B (Gazipur)"),
+    material: str = Form(default="Combed Cotton Yarn (30s)"),
+    raw_qty: str | None = Form(default=None),
+    raw_unit_price: str | None = Form(default=None),
+    raw_total: str | None = Form(default=None),
     user: AuthContext = Depends(require_roles("Merchandiser")),
 ):
     check_rate_limit(f"ocr:{user.factory_id}")
+    effective_challan_no = (challan_no or "").strip() or f"CH-UPL-{uuid.uuid4().hex[:6].upper()}"
     clean_png = None
     if file is not None:
         raw = await file.read()
         _, clean_png = validate_and_sanitize_upload(raw, file.filename or "upload")
-    res = run_ocr_extraction(
-        challan_no=challan_no,
-        po_number=po_ref,
-        supplier_name="Supplier B (Gazipur)",
-        material="Combed Cotton Yarn (30s)",
-        raw_qty=raw_qty,
-        raw_unit_price=raw_unit_price,
-        raw_total=raw_total,
-        clean_png=clean_png,
-    )
-    return res
+
+    has_fields = all(v is not None and v.strip() != "" for v in (raw_qty, raw_unit_price, raw_total))
+    if has_fields:
+        res = run_ocr_extraction(
+            challan_no=effective_challan_no,
+            po_number=po_ref,
+            supplier_name=supplier_name,
+            material=material,
+            raw_qty=raw_qty or "",
+            raw_unit_price=raw_unit_price or "",
+            raw_total=raw_total or "",
+            unit=unit,
+            clean_png=clean_png,
+        )
+    elif clean_png is not None:
+        res = run_image_ocr_extraction(
+            challan_no=effective_challan_no,
+            po_number=po_ref,
+            supplier_name=supplier_name,
+            material=material,
+            clean_png=clean_png,
+            unit=unit,
+        )
+    else:
+        verdict = Verdict.MATH_MISMATCH
+        res = {
+            "challan_no": effective_challan_no,
+            "po_number": po_ref,
+            "supplier_name": supplier_name,
+            "material": material,
+            "unit": unit,
+            "engine": "none",
+            "stage1_preprocess": {"deskew_angle_deg": 0.0, "clahe_applied": False},
+            "fields": [],
+            "bangla_normalized": {"qty": "", "unit_price": "", "total": ""},
+            "extracted_qty": 0.0,
+            "extracted_unit_price_usd": 0.0,
+            "extracted_total_usd": 0.0,
+            "expected_total_usd": 0.0,
+            "math_gate_passed": False,
+            "needs_review": True,
+            "verdict": verdict.value,
+            "directive": CANONICAL_VERDICT_DIRECTIVE_MAP[verdict].value,
+        }
+
+    with scoped_session(user.factory_id) as db:
+        _validate_po_and_bom_line(db, po_ref, unit)
+        challan_id = _persist_pending_challan(
+            db=db,
+            factory_id=user.factory_id,
+            challan_no=effective_challan_no,
+            po_number=po_ref,
+            supplier_name=supplier_name,
+            material=material,
+            unit=unit,
+            extracted_qty=res["extracted_qty"],
+            extracted_unit_price_usd=res["extracted_unit_price_usd"],
+            extracted_total_usd=res["extracted_total_usd"],
+            math_gate_passed=res["math_gate_passed"],
+            needs_review=res["needs_review"],
+            ocr_engine=res.get("engine", "tesseract"),
+        )
+        db.commit()
+    return {"id": challan_id, **res}
+
+
+class PatchChallanReviewRequest(BaseModel):
+    qty: float = Field(..., gt=0)
+    unit_price_usd: float = Field(..., gt=0)
+    total_usd: float = Field(..., gt=0)
+
+
+@app.patch(f"{settings.api_prefix}/ocr/challans/{{challan_id}}")
+def review_challan_fields(
+    challan_id: str,
+    body: PatchChallanReviewRequest,
+    user: AuthContext = Depends(require_roles("Merchandiser")),
+):
+    """Phase 3 (B4): Human review/correction of OCR fields before commit."""
+    with scoped_session(user.factory_id) as db:
+        ch = db.query(ChallanUpload).filter(ChallanUpload.id == challan_id).first()
+        if not ch:
+            raise HTTPException(status_code=404, detail="Challan not found.")
+        if ch.status == "committed":
+            raise HTTPException(status_code=409, detail="Committed challan cannot be edited.")
+
+        qty = to_decimal(body.qty)
+        price = to_decimal(body.unit_price_usd)
+        total = to_decimal(body.total_usd)
+        passed, expected = verify_challan_math(qty, price, total)
+
+        ch.extracted_qty = float(qty)
+        ch.extracted_unit_price_usd = float(price)
+        ch.extracted_total_usd = float(total)
+        ch.math_gate_passed = passed
+        ch.reviewed_by = user.user_id
+        ch.needs_review = not passed
+        db.commit()
+        return {
+            "id": ch.id,
+            "challan_no": ch.challan_no,
+            "po_number": ch.po_number,
+            "extracted_qty": ch.extracted_qty,
+            "extracted_unit_price_usd": ch.extracted_unit_price_usd,
+            "extracted_total_usd": ch.extracted_total_usd,
+            "expected_total_usd": float(expected),
+            "math_gate_passed": passed,
+            "needs_review": ch.needs_review,
+            "reviewed_by": ch.reviewed_by,
+        }
 
 
 class CommitChallanRequest(BaseModel):
@@ -322,17 +546,39 @@ def commit_challan(
     body: CommitChallanRequest | None = None,
     user: AuthContext = Depends(require_roles("Merchandiser")),
 ):
-    """Hard HTTP 422 on math mismatch; HTTP 409 on replay/duplicate commit (S7)."""
+    """Hard HTTP 422 on math mismatch; atomic conditional UPDATE blocks concurrent replay (409)."""
     with scoped_session(user.factory_id) as db:
         ch = db.query(ChallanUpload).filter(ChallanUpload.id == challan_id).first()
         if not ch:
             raise HTTPException(status_code=404, detail="Challan not found.")
         if ch.status == "committed":
             raise HTTPException(status_code=409, detail="Challan already committed (replay blocked).")
+        has_inline_override = body is not None and any(
+            v is not None for v in (body.qty, body.unit_price_usd, body.total_usd)
+        )
+        if ch.needs_review and not ch.reviewed_by and not has_inline_override:
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "verdict": Verdict.MATH_MISMATCH.value,
+                    "directive": CANONICAL_VERDICT_DIRECTIVE_MAP[Verdict.MATH_MISMATCH].value,
+                    "message": "Challan requires human review (PATCH /ocr/challans/{id}) before commit.",
+                },
+            )
 
         qty = to_decimal(body.qty if body and body.qty is not None else ch.extracted_qty)
         price = to_decimal(body.unit_price_usd if body and body.unit_price_usd is not None else ch.extracted_unit_price_usd)
         total = to_decimal(body.total_usd if body and body.total_usd is not None else ch.extracted_total_usd)
+
+        if qty <= Decimal("0") or price <= Decimal("0") or total <= Decimal("0"):
+            raise HTTPException(
+                status_code=422,
+                detail={
+                    "verdict": Verdict.MATH_MISMATCH.value,
+                    "directive": CANONICAL_VERDICT_DIRECTIVE_MAP[Verdict.MATH_MISMATCH].value,
+                    "message": "Quantity, unit price, and total must all be strictly positive before commit.",
+                },
+            )
 
         passed, expected = verify_challan_math(qty, price, total)
         if not passed:
@@ -345,49 +591,90 @@ def commit_challan(
                 },
             )
 
-        ch.extracted_qty = float(qty)
-        ch.extracted_unit_price_usd = float(price)
-        ch.extracted_total_usd = float(total)
-        ch.math_gate_passed = True
-        ch.status = "committed"
+        challan_no = ch.challan_no
+        po_number = ch.po_number
+        unit = ch.unit
+
+        # Validate PO and BOM line exist before starting write transaction
+        _validate_po_and_bom_line(db, po_number, unit)
+
+        # End read transaction so the conditional UPDATE starts a clean write transaction
+        # (avoids SQLite deferred read->write upgrade lock errors under concurrent requests).
+        db.rollback()
+
+        upd = db.execute(
+            update(ChallanUpload)
+            .where(
+                ChallanUpload.id == challan_id,
+                ChallanUpload.factory_id == user.factory_id,
+                ChallanUpload.status == "pending_review",
+            )
+            .values(
+                extracted_qty=float(qty),
+                extracted_unit_price_usd=float(price),
+                extracted_total_usd=float(total),
+                math_gate_passed=True,
+                status="committed",
+            )
+        )
+        if upd.rowcount == 0:
+            db.rollback()
+            raise HTTPException(status_code=409, detail="Challan already committed (replay blocked).")
 
         db.add(
             StockLedgerEvent(
                 id=f"ev-{uuid.uuid4().hex[:8]}",
                 factory_id=user.factory_id,
-                challan_id=ch.id,
-                po_number=ch.po_number,
+                challan_id=challan_id,
+                po_number=po_number,
                 event_type="challan_in",
                 delta_qty=float(qty),
-                unit=ch.unit,
+                unit=unit,
                 total_usd=float(total),
                 actor_role=user.role,
             )
         )
 
-        # Atomic closed-loop BOM & PO update
-        new_deficit = None
-        if ch.unit == "kg":
-            yarn = db.query(BomItem).filter(BomItem.po_number == ch.po_number, BomItem.is_yarn == True).first()  # noqa: E712
-            if yarn and yarn.grams_per_unit:
-                yarn.on_hand += int(qty)
-                req = bom_required_kg(yarn.po_qty, yarn.grams_per_unit, yarn.wastage_pct)
-                free = max(0, yarn.on_hand - yarn.allocated)
-                new_deficit = max(0, req - free)
-                po = db.query(PurchaseOrder).filter(PurchaseOrder.po_number == ch.po_number).first()
-                if po:
-                    po.bom_readiness_pct = min(100, round((free / max(1, req)) * 100))
+        # Atomic closed-loop BOM & PO update in the same transaction
+        po, bom_item = _validate_po_and_bom_line(db, po_number, unit)
+        bom_item.on_hand += int(qty)
+        req = (
+            bom_required_kg(bom_item.po_qty, bom_item.grams_per_unit, bom_item.wastage_pct)
+            if bom_item.is_yarn and bom_item.grams_per_unit
+            else (bom_item.fixed_required or bom_item.po_qty)
+        )
+        free = max(0, bom_item.on_hand - bom_item.allocated)
+        new_deficit = max(0, req - free)
+        readiness = min(100, round((free / max(1, req)) * 100))
+
+        if unit == "kg":
+            po.bom_readiness_pct = readiness
+            if new_deficit == 0:
+                po.risk = "healthy"
+                po.status = "Ready to Ship"
+            elif new_deficit <= 400:
+                po.risk = "warning"
+                po.status = "Cut-Off Watch"
+            else:
+                po.risk = "critical"
+                po.status = "At Risk"
 
         audit = append_audit_log(
             db, user.factory_id, user.user_id, user.role, "Challan Committed",
-            f"{ch.challan_no} (+{int(qty)} {ch.unit} to {ch.po_number})",
+            f"{challan_no} (+{int(qty)} {unit} to {po_number})",
         )
         db.commit()
         return {
             "status": "committed",
-            "challan_no": ch.challan_no,
-            "po_number": ch.po_number,
-            "new_deficit_kg": new_deficit,
+            "challan_id": challan_id,
+            "challan_no": challan_no,
+            "po_number": po_number,
+            "unit": unit,
+            "required_kg": req if unit == "kg" else None,
+            "on_hand_kg": bom_item.on_hand if unit == "kg" else None,
+            "free_kg": free if unit == "kg" else None,
+            "new_deficit_kg": new_deficit if unit == "kg" else None,
+            "bom_readiness_pct": po.bom_readiness_pct,
             "audit_hash": audit.entry_hash,
             "verdict": Verdict.SUPPORTED_APPROVED.value,
         }
@@ -451,6 +738,303 @@ def simulate_switch(req: SwitchSimulateRequest, user: AuthContext = Depends(get_
     }
 
 
+class SaveSwitchDecisionRequest(SwitchSimulateRequest):
+    po_number: str = "PO #409"
+
+
+def _current_yarn_on_hand(db, po_number: str) -> int:
+    yarn = db.query(BomItem).filter(BomItem.po_number == po_number, BomItem.is_yarn == True).first()  # noqa: E712
+    if not yarn:
+        raise HTTPException(status_code=404, detail=f"No yarn BOM line found for {po_number}.")
+    return int(yarn.on_hand)
+
+
+@app.post(f"{settings.api_prefix}/switch/decisions")
+def save_switch_decision(
+    req: SaveSwitchDecisionRequest,
+    user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
+):
+    """Phase 1 (B2): Persist an accepted switch simulation with current inventory_revision."""
+    res = evaluate_switch(
+        deficit_kg=req.deficit_kg,
+        moq_kg=req.moq_kg,
+        ud_days=req.ud_days,
+        days_to_cutoff=req.days_to_cutoff,
+        air_freight_usd=to_decimal(req.air_freight_usd),
+        mill_premium_usd=to_decimal(req.mill_premium_usd),
+        ud_fee_usd=to_decimal(req.ud_fee_usd),
+        partial_air_freight=req.partial_air_freight,
+        tonnes=req.tonnes,
+        km=req.km,
+    )
+    if not res["feasible"]:
+        raise HTTPException(
+            status_code=422,
+            detail={
+                "verdict": res["verdict"].value,
+                "directive": res["directive"].value,
+                "message": f"Cannot save switch decision with verdict {res['verdict'].value}.",
+            },
+        )
+
+    with scoped_session(user.factory_id) as db:
+        inv_rev = _current_yarn_on_hand(db, req.po_number)
+        dec_id = f"swd-{uuid.uuid4().hex[:8]}"
+        dec = SwitchDecision(
+            id=dec_id,
+            factory_id=user.factory_id,
+            po_number=req.po_number,
+            inventory_revision=inv_rev,
+            deficit_kg=req.deficit_kg,
+            moq_kg=req.moq_kg,
+            ud_days=req.ud_days,
+            days_to_cutoff=req.days_to_cutoff,
+            mill_lead_days=res["mill_lead_days"],
+            deadstock_kg=res["deadstock_kg"],
+            reallocated_kg=0,
+            air_freight_usd=req.air_freight_usd,
+            mill_premium_usd=req.mill_premium_usd,
+            ud_fee_usd=req.ud_fee_usd,
+            effective_air_freight_usd=res["effective_air_freight_usd"],
+            net_savings_usd=res["net_savings_usd"],
+            tonnes=req.tonnes,
+            km=req.km,
+            co2e_avoided_exact_tonnes=res["co2e_avoided_exact_tonnes"],
+            co2e_avoided_tonnes=res["co2e_avoided_tonnes"],
+            feasible=True,
+            verdict=res["verdict"].value,
+            directive=res["directive"].value,
+            status="saved",
+            created_by=user.user_id,
+        )
+        db.add(dec)
+        audit = append_audit_log(
+            db, user.factory_id, user.user_id, user.role, "Switch Decision Saved",
+            f"{dec_id} for {req.po_number} (deficit={req.deficit_kg}kg, MOQ={req.moq_kg}kg, rev={inv_rev})",
+        )
+        db.commit()
+        return {
+            "id": dec.id,
+            "po_number": dec.po_number,
+            "inventory_revision": dec.inventory_revision,
+            "deficit_kg": dec.deficit_kg,
+            "moq_kg": dec.moq_kg,
+            "ud_days": dec.ud_days,
+            "days_to_cutoff": dec.days_to_cutoff,
+            "deadstock_kg": dec.deadstock_kg,
+            "reallocated_kg": dec.reallocated_kg,
+            "net_savings_usd": dec.net_savings_usd,
+            "co2e_avoided_exact_tonnes": dec.co2e_avoided_exact_tonnes,
+            "co2e_avoided_tonnes": dec.co2e_avoided_tonnes,
+            "co2e_inputs": res["co2e_inputs"],
+            "verdict": dec.verdict,
+            "directive": dec.directive,
+            "status": dec.status,
+            "audit_hash": audit.entry_hash,
+        }
+
+
+class ReallocateMoqRequest(BaseModel):
+    decision_id: str
+    target_po_number: str = "PO #412"
+    kg: int = Field(..., gt=0)
+
+
+@app.post(f"{settings.api_prefix}/switch/reallocate")
+def reallocate_moq_surplus(
+    req: ReallocateMoqRequest,
+    user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
+):
+    """Phase 1 (B2): Reserve MOQ surplus capped by min(remaining_surplus, target uncovered demand)."""
+    with scoped_session(user.factory_id) as db:
+        dec = db.query(SwitchDecision).filter(SwitchDecision.id == req.decision_id).first()
+        if not dec:
+            raise HTTPException(status_code=404, detail="Switch decision not found.")
+
+        cur_rev = _current_yarn_on_hand(db, dec.po_number)
+        if cur_rev != dec.inventory_revision:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "stale_inventory",
+                    "message": (
+                        f"Inventory on {dec.po_number} changed from {dec.inventory_revision} kg "
+                        f"to {cur_rev} kg since decision was saved."
+                    ),
+                },
+            )
+
+        target_po, target_yarn = _validate_po_and_bom_line(db, req.target_po_number, "kg")
+        target_req = bom_required_kg(target_yarn.po_qty, target_yarn.grams_per_unit or 0, target_yarn.wastage_pct)
+        target_free = max(0, target_yarn.on_hand - target_yarn.allocated)
+        target_uncovered = max(0, target_req - target_free)
+
+        remaining_surplus = max(0, dec.deadstock_kg - dec.reallocated_kg)
+        allowed_kg = min(remaining_surplus, target_uncovered)
+        if req.kg > allowed_kg:
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    f"Requested {req.kg} kg exceeds allowed reallocation {allowed_kg} kg "
+                    f"(remaining MOQ surplus={remaining_surplus} kg, target uncovered demand={target_uncovered} kg)."
+                ),
+            )
+
+        dec.reallocated_kg += req.kg
+        dec.status = "reallocated"
+        target_yarn.on_hand += req.kg
+        new_target_free = max(0, target_yarn.on_hand - target_yarn.allocated)
+        new_target_deficit = max(0, target_req - new_target_free)
+        new_readiness = min(100, round((new_target_free / max(1, target_req)) * 100))
+        target_po.bom_readiness_pct = new_readiness
+
+        db.add(
+            StockLedgerEvent(
+                id=f"ev-{uuid.uuid4().hex[:8]}",
+                factory_id=user.factory_id,
+                challan_id=None,
+                po_number=req.target_po_number,
+                event_type="moq_reallocation",
+                delta_qty=float(req.kg),
+                unit="kg",
+                total_usd=0.0,
+                actor_role=user.role,
+            )
+        )
+        audit = append_audit_log(
+            db, user.factory_id, user.user_id, user.role, "MOQ Surplus Reallocated",
+            f"{req.kg} kg from {dec.id} ({dec.po_number}) -> {req.target_po_number}",
+        )
+        db.commit()
+        return {
+            "status": "reallocated",
+            "decision_id": dec.id,
+            "target_po_number": req.target_po_number,
+            "reallocated_kg": req.kg,
+            "total_reallocated_kg": dec.reallocated_kg,
+            "remaining_surplus_kg": max(0, dec.deadstock_kg - dec.reallocated_kg),
+            "target_new_deficit_kg": new_target_deficit,
+            "target_bom_readiness_pct": new_readiness,
+            "audit_hash": audit.entry_hash,
+        }
+
+
+@app.post(f"{settings.api_prefix}/switch/decisions/{{decision_id}}/drafts")
+def generate_drafts_from_decision(
+    decision_id: str,
+    user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
+):
+    """Phase 1 (B3): Generate/update the 3 approval drafts from a saved feasible switch decision."""
+    with scoped_session(user.factory_id) as db:
+        dec = db.query(SwitchDecision).filter(SwitchDecision.id == decision_id).first()
+        if not dec:
+            raise HTTPException(status_code=404, detail="Switch decision not found.")
+        if not dec.feasible:
+            raise HTTPException(status_code=422, detail="Cannot generate drafts from an infeasible decision.")
+
+        cur_rev = _current_yarn_on_hand(db, dec.po_number)
+        if cur_rev != dec.inventory_revision:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "stale_inventory",
+                    "message": (
+                        f"Inventory on {dec.po_number} changed from {dec.inventory_revision} kg "
+                        f"to {cur_rev} kg since decision was saved."
+                    ),
+                },
+            )
+
+        po = db.query(PurchaseOrder).filter(PurchaseOrder.po_number == dec.po_number).first()
+        buyer_code = po.buyer_code if po else "Buyer-EU-07"
+
+        specs = [
+            (
+                f"apr-waiver-{dec.id}",
+                "Buyer Mill-Waiver Request",
+                "Buyer Mill-Waiver",
+                f"Sourcing Desk — {buyer_code}",
+                f"Mill Substitution Waiver Request — {dec.po_number} ({dec.deficit_kg:,} kg deficit)",
+                (
+                    f"Gazipur Knit Ltd. requests formal mill-waiver confirmation under §4.1 to source "
+                    f"{dec.deficit_kg:,} kg 30s combed cotton yarn from pre-approved Mill C (Savar EPZ) "
+                    f"with {dec.ud_days}-day BGMEA UD turnaround."
+                ),
+                f"Protects ${dec.effective_air_freight_usd:,.0f} air-freight exposure; zero unit price change to buyer.",
+                False,
+                False,
+            ),
+            (
+                f"apr-ud-{dec.id}",
+                "BGMEA UD Amendment Filing",
+                "UD Amendment",
+                "BGMEA UD Desk / Commercial Compliance",
+                f"UD Amendment — {dec.po_number} Yarn Allocation Transfer (Mill C, {dec.moq_kg:,} kg MOQ)",
+                (
+                    f"Reallocate {dec.moq_kg:,} kg 30s Combed Cotton Yarn from Supplier B to Mill C (Savar EPZ). "
+                    f"Statutory Fee: ${dec.ud_fee_usd:,.0f}. Processing window: {dec.ud_days} days."
+                ),
+                f"UD amendment fee: ${dec.ud_fee_usd:,.0f} · Processing window: {dec.ud_days} days.",
+                True,
+                True,
+            ),
+            (
+                f"apr-po-{dec.id}",
+                f"Mill C Purchase Order ({dec.po_number}-R)",
+                "Supplier PO",
+                "Mill C (Savar EPZ) — Sales Desk",
+                f"Urgent Yarn PO — {dec.moq_kg:,} kg 30s Combed Cotton (MOQ Lot, Surplus {dec.deadstock_kg:,} kg)",
+                (
+                    f"Mill C (Savar EPZ) {dec.moq_kg:,} kg 30s Combed Cotton Yarn. "
+                    f"Mill Premium: +${dec.mill_premium_usd:,.0f}. Net factory savings: ${dec.net_savings_usd:,.0f}."
+                ),
+                f"Mill C premium +${dec.mill_premium_usd:,.0f} + UD ${dec.ud_fee_usd:,.0f} = ${dec.net_savings_usd:,.0f} net savings.",
+                True,
+                True,
+            ),
+        ]
+
+        created = []
+        for did, title, cat, recip, subj, body_txt, fin, mask, md_req in specs:
+            rec = db.query(ApprovalDraftRecord).filter(ApprovalDraftRecord.id == did).first()
+            if rec is None:
+                rec = ApprovalDraftRecord(
+                    id=did,
+                    factory_id=user.factory_id,
+                    decision_id=dec.id,
+                    title=title,
+                    category=cat,
+                    po_number=dec.po_number,
+                    buyer_code=buyer_code,
+                    recipient=recip,
+                    status="Pending",
+                    subject=subj,
+                    body=body_txt,
+                    financial_summary=fin,
+                    requires_price_masking=mask,
+                    requires_md_approval=md_req,
+                    version=1,
+                    co2e_tonnes=dec.tonnes,
+                    co2e_km=dec.km,
+                    co2e_avoided_exact_tonnes=dec.co2e_avoided_exact_tonnes,
+                    co2e_avoided_tonnes=dec.co2e_avoided_tonnes,
+                )
+                db.add(rec)
+            created.append(rec)
+
+        dec.status = "drafts_generated"
+        audit = append_audit_log(
+            db, user.factory_id, user.user_id, user.role, "Approval Drafts Generated",
+            f"3 drafts generated from decision {dec.id} ({dec.po_number})",
+        )
+        db.commit()
+        return {
+            "decision_id": dec.id,
+            "audit_hash": audit.entry_hash,
+            "drafts": [_serialize_approval(d) for d in created],
+        }
+
+
 # --- Suppliers (XGBoost + Cold-Start + k >= 5 Benchmarks) ---
 @app.get(f"{settings.api_prefix}/suppliers")
 def get_suppliers(user: AuthContext = Depends(get_current_user)):
@@ -479,7 +1063,81 @@ def query_copilot(
         return run_copilot_query(db, user, req.query)
 
 
-# --- Approvals & Waiver PDF ---
+# --- Approvals & Waiver PDF (B3: CRUD, Optimistic Locking, Stale Inventory Gate, Dynamic PDF) ---
+VALID_DECIDE_STATUSES = {"Submitted for MD", "Approved", "Rejected", "Changes Requested"}
+
+
+def _serialize_approval(d: ApprovalDraftRecord) -> dict:
+    return {
+        "id": d.id,
+        "decision_id": d.decision_id,
+        "title": d.title,
+        "category": d.category,
+        "po_number": d.po_number,
+        "buyer_code": d.buyer_code,
+        "recipient": d.recipient,
+        "status": d.status,
+        "subject": d.subject,
+        "body": d.body,
+        "financial_summary": d.financial_summary,
+        "requires_price_masking": d.requires_price_masking,
+        "requires_md_approval": d.requires_md_approval,
+        "version": d.version,
+        "co2e_tonnes": d.co2e_tonnes,
+        "co2e_km": d.co2e_km,
+        "co2e_avoided_exact_tonnes": d.co2e_avoided_exact_tonnes,
+        "co2e_avoided_tonnes": d.co2e_avoided_tonnes,
+        "audit_hash": d.audit_hash,
+        "decided_at": d.decided_at,
+        "decided_by": d.decided_by,
+        "locked_at": d.locked_at,
+    }
+
+
+@app.get(f"{settings.api_prefix}/approvals")
+def list_approvals(user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD"))):
+    with scoped_session(user.factory_id) as db:
+        drafts = db.query(ApprovalDraftRecord).all()
+        return {"approvals": [_serialize_approval(d) for d in drafts]}
+
+
+class PatchApprovalRequest(BaseModel):
+    subject: str | None = None
+    body: str | None = None
+    version: int = Field(..., ge=1)
+
+
+@app.patch(f"{settings.api_prefix}/approvals/{{draft_id}}")
+def patch_approval(
+    draft_id: str,
+    req: PatchApprovalRequest,
+    user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
+):
+    with scoped_session(user.factory_id) as db:
+        draft = db.query(ApprovalDraftRecord).filter(ApprovalDraftRecord.id == draft_id).first()
+        if not draft:
+            raise HTTPException(status_code=404, detail="Approval draft not found.")
+        if draft.status in ("Approved", "Rejected"):
+            raise HTTPException(status_code=409, detail="Locked draft cannot be edited.")
+        if draft.version != req.version:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Version conflict: expected {draft.version}, got {req.version}.",
+            )
+        if req.subject is not None:
+            draft.subject = req.subject
+        if req.body is not None:
+            draft.body = req.body
+        draft.version += 1
+        audit = append_audit_log(
+            db, user.factory_id, user.user_id, user.role, "Approval Draft Edited",
+            f"{draft.id} (v{draft.version})",
+        )
+        draft.audit_hash = audit.entry_hash
+        db.commit()
+        return _serialize_approval(draft)
+
+
 class DecideApprovalRequest(BaseModel):
     status: str
 
@@ -490,23 +1148,63 @@ def decide_approval(
     req: DecideApprovalRequest,
     user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
 ):
+    if req.status not in VALID_DECIDE_STATUSES:
+        raise HTTPException(
+            status_code=422,
+            detail=f"Invalid approval status '{req.status}'. Allowed: {sorted(VALID_DECIDE_STATUSES)}.",
+        )
     with scoped_session(user.factory_id) as db:
         draft = db.query(ApprovalDraftRecord).filter(ApprovalDraftRecord.id == draft_id).first()
         if not draft:
             raise HTTPException(status_code=404, detail="Approval draft not found.")
         if draft.status in ("Approved", "Rejected"):
             raise HTTPException(status_code=409, detail="Signed draft is permanently locked.")
+
+        # B2/B3 stale-inventory check if linked to a saved SwitchDecision
+        if draft.decision_id and req.status in ("Submitted for MD", "Approved"):
+            dec = db.query(SwitchDecision).filter(SwitchDecision.id == draft.decision_id).first()
+            if dec:
+                cur_rev = _current_yarn_on_hand(db, dec.po_number)
+                if cur_rev != dec.inventory_revision:
+                    raise HTTPException(
+                        status_code=409,
+                        detail={
+                            "code": "stale_inventory",
+                            "message": (
+                                f"Inventory on {dec.po_number} changed from {dec.inventory_revision} kg "
+                                f"to {cur_rev} kg since decision {dec.id} was saved."
+                            ),
+                        },
+                    )
+
         if draft.requires_md_approval and req.status in ("Approved", "Rejected") and user.role != "Factory MD":
             raise HTTPException(
                 status_code=403,
                 detail="Only Factory MD can grant final approval on high-value PO / UD drafts.",
             )
+
         draft.status = req.status
+        now_str = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime())
         if req.status in ("Approved", "Rejected"):
-            draft.locked_at = time.strftime("%Y-%m-%d %H:%M")
-        audit = append_audit_log(db, user.factory_id, user.user_id, user.role, req.status, draft.title)
+            draft.locked_at = now_str
+            draft.decided_at = now_str
+            draft.decided_by = user.user_id
+
+        audit = append_audit_log(
+            db, user.factory_id, user.user_id, user.role, req.status,
+            f"{draft.id} | {draft.title} | {draft.subject}",
+        )
+        draft.audit_hash = audit.entry_hash
         db.commit()
-        return {"id": draft.id, "status": draft.status, "locked_at": draft.locked_at, "audit_hash": audit.entry_hash}
+        return {
+            "id": draft.id,
+            "status": draft.status,
+            "version": draft.version,
+            "locked_at": draft.locked_at,
+            "decided_at": draft.decided_at,
+            "decided_by": draft.decided_by,
+            "audit_hash": audit.entry_hash,
+        }
 
 
 @app.get(f"{settings.api_prefix}/approvals/{{draft_id}}/pdf")
@@ -520,8 +1218,13 @@ def export_approval_pdf(draft_id: str, user: AuthContext = Depends(require_roles
             buyer_code=draft.buyer_code,
             subject=draft.subject,
             body=draft.body,
-            co2e_avoided_tonnes=11.03,
-            audit_hash=draft.id,
+            co2e_avoided_tonnes=draft.co2e_avoided_tonnes,
+            audit_hash=draft.audit_hash or "pending-unapproved-draft",
+            status_label=draft.status,
+            co2e_tonnes=draft.co2e_tonnes,
+            co2e_km=draft.co2e_km,
+            co2e_exact_tonnes=draft.co2e_avoided_exact_tonnes,
+            decided_at=draft.decided_at,
         )
         return Response(
             content=pdf_bytes,

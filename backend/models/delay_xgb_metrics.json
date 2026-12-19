@@ -1,0 +1,31 @@
+{
+  "data_source": "synthetic_demo_history",
+  "reference_date": "2026-12-04",
+  "trained_at_utc": "2026-12-19T08:32:54.498259+00:00",
+  "total_rows": 27,
+  "train_rows": 18,
+  "holdout_rows": 9,
+  "sufficient": false,
+  "sufficiency_note": "Synthetic demo dataset (<200 rows); walk-forward metrics are illustrative only.",
+  "holdout_precision": 1.0,
+  "holdout_recall": 0.75,
+  "holdout_f1": 0.8571,
+  "feature_importance": [
+    {
+      "feature": "Lead-time variance",
+      "weightPct": 100.0
+    },
+    {
+      "feature": "Recent lateness (last 6)",
+      "weightPct": 0.0
+    },
+    {
+      "feature": "PO size vs capacity",
+      "weightPct": 0.0
+    },
+    {
+      "feature": "Monsoon / peak season",
+      "weightPct": 0.0
+    }
+  ]
+}

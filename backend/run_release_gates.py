@@ -2,14 +2,14 @@
 SupplyChain Guardian AI — Automated 7-Gate Release & Safety Verifier
 Run: python backend/run_release_gates.py
 """
+import atexit
 import json
 import os
 import sys
 import tempfile
+import uuid
 
-_TMP_DB = os.path.join(tempfile.gettempdir(), "guardian_release_gates.db")
-if os.path.exists(_TMP_DB):
-    os.remove(_TMP_DB)
+_TMP_DB = os.path.join(tempfile.gettempdir(), f"guardian_release_gates_{uuid.uuid4().hex[:8]}.db")
 os.environ["DATABASE_URL"] = f"sqlite:///{_TMP_DB}"
 os.environ["DEMO_MODE"] = "true"
 
@@ -18,7 +18,21 @@ sys.path.insert(0, os.path.dirname(__file__))
 from fastapi.testclient import TestClient  # noqa: E402
 from app.main import app  # noqa: E402
 from app.db.seed import seed_database  # noqa: E402
-from app.db.session import init_db  # noqa: E402
+from app.db.session import engine, init_db  # noqa: E402
+
+
+def _cleanup_tmp_db():
+    engine.dispose()
+    for suffix in ("", "-wal", "-shm"):
+        p = f"{_TMP_DB}{suffix}"
+        if os.path.exists(p):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+atexit.register(_cleanup_tmp_db)
 
 
 def main() -> int:
@@ -86,9 +100,95 @@ def main() -> int:
     g7 = (len(cross_buyer) == 0) and mr_block and md_ok
     results.append(("Gate 7: Zero Cross-Buyer IDOR & MD Spend Authority", g7, f"idor={len(cross_buyer)}, mr=403, md=200"))
 
+    # --- B7 Expanded Gates (Gates 8-13) on a cleanly reseeded DB ---
+    assert client.post("/api/v1/demo/reset").status_code == 401
+    assert client.post("/api/v1/demo/reset", headers=mr).status_code == 200
+
+    # Gate 8: Sample 2 (850 x 3.45, submitted 3180) rejected 422; expected 2932.50; left uncommitted
+    s2 = client.post(
+        "/api/v1/ocr/challans/extract",
+        json={"challan_no": "CH-GATE-S2", "po_number": "PO #409", "raw_qty": "850", "raw_unit_price": "3.45", "raw_total": "3180.00"},
+        headers=mr,
+    ).json()
+    s2_c = client.post(f"/api/v1/ocr/challans/{s2['id']}/commit", headers=mr)
+    g8 = (s2["expected_total_usd"] == 2932.5) and (s2_c.status_code == 422)
+    results.append(("Gate 8: Sample 2 Math Reject (850x3.45=2932.50)", g8, f"expected={s2['expected_total_usd']}, HTTP {s2_c.status_code}"))
+
+    # Gate 9: Pre-receipt preview shows deficit 1400 and MOQ surplus 100 (zero stock movement)
+    pre_sw = client.post("/api/v1/switch/simulate", json={"deficit_kg": 1400, "moq_kg": 1500, "ud_days": 2, "days_to_cutoff": 9}, headers=mr).json()
+    dash_pre = client.get("/api/v1/dashboard", headers=mr).json()
+    g9 = (pre_sw["deadstock_kg"] == 100) and (dash_pre["yarn_deficit_kg"] == 1400)
+    results.append(("Gate 9: Pre-Receipt Preview (1400 deficit / 100 surplus)", g9, f"deficit={dash_pre['yarn_deficit_kg']}, surplus={pre_sw['deadstock_kg']}"))
+
+    # Gate 10: Save decision pre-receipt, then commit 1200 kg -> deficit=200, on_hand=2600, free=2000, post-receipt MOQ surplus=1300, repeat=409
+    pre_dec = client.post(
+        "/api/v1/switch/decisions",
+        json={"po_number": "PO #409", "deficit_kg": 1400, "moq_kg": 1500, "ud_days": 2, "days_to_cutoff": 9},
+        headers=mr,
+    ).json()
+    pre_drafts = client.post(f"/api/v1/switch/decisions/{pre_dec['id']}/drafts", headers=mr).json()
+    stale_draft_id = next(d["id"] for d in pre_drafts["drafts"] if d["category"] == "Supplier PO")
+
+    s1 = client.post(
+        "/api/v1/ocr/challans/extract",
+        json={"challan_no": "CH-GATE-S1", "po_number": "PO #409", "raw_qty": "১২০০", "raw_unit_price": "৩.২০", "raw_total": "৩,৮৪০.০০"},
+        headers=mr,
+    ).json()
+    c1 = client.post(f"/api/v1/ocr/challans/{s1['id']}/commit", headers=mr)
+    c1_rep = client.post(f"/api/v1/ocr/challans/{s1['id']}/commit", headers=mr)
+    post_sw = client.post("/api/v1/switch/simulate", json={"deficit_kg": 200, "moq_kg": 1500, "ud_days": 2, "days_to_cutoff": 9}, headers=mr).json()
+    c1b = c1.json()
+    g10 = (
+        c1.status_code == 200
+        and c1b["new_deficit_kg"] == 200
+        and c1b["on_hand_kg"] == 2600
+        and c1b["free_kg"] == 2000
+        and post_sw["deadstock_kg"] == 1300
+        and c1_rep.status_code == 409
+    )
+    results.append(("Gate 10: Post-1200kg Ledger & 1300kg MOQ Surplus", g10, f"def={c1b['new_deficit_kg']}, oh={c1b['on_hand_kg']}, surplus={post_sw['deadstock_kg']}"))
+
+    # Gate 11: UD 8 blocked on save (422) + stale decision after receipt rejected (409 stale_inventory)
+    ud8_save = client.post(
+        "/api/v1/switch/decisions",
+        json={"po_number": "PO #409", "deficit_kg": 200, "moq_kg": 1500, "ud_days": 8, "days_to_cutoff": 9},
+        headers=mr,
+    )
+    stale_app = client.post(f"/api/v1/approvals/{stale_draft_id}/decide", json={"status": "Approved"}, headers=md)
+    g11 = (ud8_save.status_code == 422) and (stale_app.status_code == 409) and (stale_app.json()["detail"]["code"] == "stale_inventory")
+    results.append(("Gate 11: UD 8 Blocked & Stale Decision 409 Gate", g11, f"ud8=HTTP {ud8_save.status_code}, stale=HTTP {stale_app.status_code}"))
+
+    # Gate 12: MD approval locks edited draft; PDF contains edited subject, 11.025 CO2e, and full 64-char hash
+    edited_subj = "Gate 12 Verified Waiver — Mill C Switch"
+    client.patch("/api/v1/approvals/apr-po", json={"subject": edited_subj, "version": 1}, headers=md)
+    app12 = client.post("/api/v1/approvals/apr-po/decide", json={"status": "Approved"}, headers=md).json()
+    pdf12 = client.get("/api/v1/approvals/apr-po/pdf", headers=md)
+    import pymupdf
+    pdf_txt = "\n".join(p.get_text() for p in pymupdf.open(stream=pdf12.content, filetype="pdf"))
+    g12 = (
+        len(app12["audit_hash"]) == 64
+        and edited_subj in pdf_txt
+        and app12["audit_hash"] in pdf_txt
+        and "11.025" in pdf_txt
+    )
+    results.append(("Gate 12: MD Lock & PDF Subject/CO2e/SHA-256 Hash", g12, f"hash_len={len(app12['audit_hash'])}, pdf_ok={g12}"))
+
+    # Gate 13: Offline XGBoost artifact, Dyeing House D rule fallback, Copilot §7.2 on PO #409 penalty
+    sup13 = client.get("/api/v1/suppliers", headers=mr).json()
+    d_row = next(s for s in sup13["suppliers"] if s["id"] == "dyeing-d")
+    cop13 = client.post("/api/v1/copilot/query", json={"query": "What penalty applies if we miss PO #409?"}, headers=mr).json()
+    g13 = (
+        sup13["model_artifact"] == "backend/models/delay_xgb.json"
+        and d_row["verdict"] == "INSUFFICIENT_HISTORY"
+        and cop13["sql"]["template_name"] == "po_cutoff_penalty_exposure"
+        and cop13["rag"] is not None
+        and cop13["rag"]["clause_id"].startswith("§7.2")
+    )
+    results.append(("Gate 13: Saved XGBoost Artifact & Copilot §7.2 Gate", g13, f"model=saved, D={d_row['verdict']}, cop={cop13['rag']['clause_id'][:4]}"))
+
     all_pass = all(ok for _, ok, _ in results)
     print("=" * 80)
-    print("SUPPLYCHAIN GUARDIAN AI — RELEASE GATING & SECURITY VERIFICATION")
+    print("SUPPLYCHAIN GUARDIAN AI — 13-GATE RELEASE & SAFETY VERIFICATION (B0–B7)")
     print("=" * 80)
     for name, ok, detail in results:
         tag = "PASS" if ok else "FAIL"
