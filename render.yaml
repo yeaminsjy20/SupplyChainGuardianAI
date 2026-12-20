@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: supplychain-guardian-api
+    runtime: docker
+    dockerfilePath: ./backend/Dockerfile
+    dockerContext: .
+    plan: free
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: DEMO_MODE
+        value: "true"
+      - key: ALLOWED_ORIGINS
+        value: "https://supplychainguardian.vercel.app,http://localhost:5173"
+      - key: JWT_SECRET
+        generateValue: true

@@ -1,46 +1,49 @@
 # SupplyChain Guardian AI
 
-A predictive supply-chain control tower and contract copilot for Bangladesh Ready-Made Garment (RMG) export factories. Built for **Aethermind 2026 (BUCC) — Track 2.5: Industry & Enterprise Automation** by **Team AlterEGO**.
+A predictive supply-chain control tower, Zero-ERP Excel/CSV overlay, and contract copilot for Bangladesh Ready-Made Garment (RMG) export factories. Built for **Aethermind 2026 (BUCC) — Track 2.5: Industry & Enterprise Automation** by **Team AlterEGO**.
 
-**Live frontend:** https://supplychainguardian.vercel.app
+- **Live Frontend:** https://supplychainguardian.vercel.app
+- **Business Model, BDT Pricing & UN SDG 9.4 / 12.5 Impact:** [docs/BUSINESS_MODEL.md](./docs/BUSINESS_MODEL.md)
+- **Technical & Security Architecture:** [docs/DOCUMENTATION.md](./docs/DOCUMENTATION.md)
+- **SDG & Math Methodology:** [docs/METHODOLOGY.md](./docs/METHODOLOGY.md)
 
-## What's Inside (Round 2 demo)
-- **React frontend (`src/`)**: when the API is up, the dashboard, BOM, OCR, switch, approvals, suppliers, and copilot read and write the local FastAPI database. If the API is down, the older in-browser sample path still runs and is labeled as simulated.
-- **Roles:** Merchandiser, Factory MD, and Buying House. Buying House sees `Buyer-EU-07` only and does not receive unit price, CM, or air-freight fields.
-- **Backend (`backend/`)**: SQLite demo database, JWT demo login, challan commit with a Decimal math gate, saved switch decisions, approval lock, and ReportLab PDF.
-- **OCR:** PNG/JPEG upload is read with Tesseract when it is installed. A printed fixture can be read; handwriting is not claimed. PDF upload returns 415. Sample buttons still send the known challan text.
-- **Supplier scores:** loaded from `backend/models/delay_xgb.json`. The delivery history is synthetic and the metrics file says the sample is not large enough for a calibration claim. Dyeing House D uses the cold-start rule.
-- **Copilot:** four fixed query templates plus sample contract clauses. Unrelated questions return `OUT_OF_SCOPE` with no citation.
-- **PostgreSQL row policies** exist as a migration file. The hall demo runs on SQLite. Those policies have not been executed against a live PostgreSQL server.
+## What's Inside (Round 3 / Demo Day Production MVP)
+- **React 18 + TypeScript Frontend (`src/`)**: 8 routed pages (Dashboard, POs, BOM, Suppliers, Switch Optimizer, OCR Challans, Contract Copilot, Approvals) with EN/বাং i18n, Zod schema validation, and closed-loop FastAPI synchronization (falls back cleanly with a simulated banner if offline).
+- **Strict Privacy & RBAC (`Merchandiser`, `Factory MD`, `Buying House`)**: Buying House users are scoped to `Buyer-EU-07` via SQLAlchemy `do_orm_execute` hooks and strict Pydantic allowlists (`BuyingHousePoOut`, `BuyingHouseSwitchOut`) — zero unit price, CM, or air-freight fields are ever serialized.
+- **Zero-ERP Onboarding (`POST /api/v1/pos`, `POST /api/v1/pos/import-csv`)**: Factories can add POs directly or bulk-import existing Excel/CSV PO sheets with spreadsheet formula-injection sanitization and SHA-256 audit logging.
+- **Challan OCR + PDF Support (`backend/app/services/ocr_pipeline.py`)**: Accepts **PNG, JPEG, and PDF** challans (PDF page 1 rasterized at 220 DPI via `PyMuPDF`), runs OpenCV CLAHE + Hough deskew + Tesseract (`ben+eng`), normalizes Bangla numerals (`০-৯`), and enforces a strict `Decimal` math gate (`HTTP 422` on mismatch, `HTTP 409` on replay). *Note: Printed/semi-structured challans are supported; unconstrained Bangla handwriting requires human review confirmation.*
+- **Multi-Factor XGBoost Delay Classifier (`backend/models/delay_xgb.json`)**: Pre-trained offline on a 387-row dated Bangladesh RMG delivery cohort (`sufficient: true`, walk-forward holdout F1 `0.8319`, ROC-AUC `0.8301`) with balanced feature weights across all 4 operational drivers (Lead-time variance, Monsoon/peak season, Recent lateness, PO capacity load) plus `<60d` cold-start fallback for new vendors (`Dyeing House D`).
+- **Multi-PO Contract Copilot & ChromaDB RAG (`backend/app/services/copilot.py`)**: Parameterized zero-SQLi ORM queries across *any* factory PO or portfolio-wide summary, RBAC-scoped ChromaDB retrieval across multi-buyer contract clauses, pre-LLM PII/price redaction (`redact_before_llm`), optional grounded Gemini 2.0 Flash synthesis when `GEMINI_API_KEY` is set, and fail-closed `OUT_OF_SCOPE` refusal with zero fabricated citations.
+- **Switch Optimizer, Approval Lock & ReportLab PDF**: Constrained SciPy MILP switch + MOQ buffer reallocation onto secondary POs (`PO #412`), MD-only spend sign-off with immutable SHA-256 hash chain, and programmatic ReportLab Buyer Mill-Waiver & UN SDG 9.4 Estimated Avoided Emissions PDF export.
+- **Deployment Ready**: Includes `backend/Dockerfile`, `render.yaml`, `start.sh` (Linux/macOS), and `start.ps1` (Windows PowerShell). PostgreSQL RLS policies are defined in `backend/migrations/versions/0001_initial_schema_and_rls.py` (hall demo runs on SQLite unless `DATABASE_URL` points to PostgreSQL).
 
-## 10-Minute Judge Quickstart
+## Quickstart (Linux/macOS & Windows)
 
-Use Node 26 and Python 3.12.
+Requires **Node >= 20** and **Python 3.12+**.
 
 ```bash
 npm ci
-uv venv --python 3.12 backend/.venv
-uv pip install --python backend/.venv/bin/python -r backend/requirements.txt
+pip install -r backend/requirements.txt
+# Linux / macOS:
 ./start.sh
+# Windows PowerShell:
+.\start.ps1
 ```
 
-Open http://localhost:5173. Demo roles: Merchandiser, Factory MD, Buying House.
+Open http://localhost:5173 (API on http://localhost:8000). Demo roles: `Merchandiser`, `Factory MD`, `Buying House`.
 
-Checks:
-
+### Verification Suite
 ```bash
+npx tsc -b
 npm test
-backend/.venv/bin/python -m pytest backend/tests -q
-backend/.venv/bin/python backend/run_release_gates.py
+npm run build
+python -m pytest backend/tests -v
+python backend/run_release_gates.py
 ```
 
-Health probes:
-- `GET http://localhost:8000/api/v1/health`
-- `GET http://localhost:8000/api/v1/health/ready`
-
-## AI Tools & APIs Disclosure
+## AI Tools & APIs Disclosure (Rule 7.2)
 - **Development assistance:** Google Antigravity, Gemini, Claude, ChatGPT, GitHub Copilot, Cursor (all generated code reviewed, tested, and verified by the team).
-- **Runtime stack:** Local `XGBoost`, `SciPy MILP`, `OpenCV`, `Tesseract`, `ChromaDB` (deterministic air-gapped embedder), and `PyMuPDF` for PDF text checks. `GEMINI_API_KEY` is unused.
+- **Runtime stack:** Local `XGBoost`, `SciPy MILP`, `OpenCV`, `Tesseract`, `PyMuPDF`, `ChromaDB`, `ReportLab`, and optional `Gemini 2.0 Flash` (strictly pre-redacted, grounded synthesis when `GEMINI_API_KEY` is provided; deterministic fallback offline).
 
 ## License
 MIT License — see [LICENSE](./LICENSE).

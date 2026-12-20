@@ -1,8 +1,8 @@
 # SupplyChain Guardian AI — Technical & Security Documentation
 
 > **Repository:** https://github.com/yeaminsjy20/SupplyChainGuardianAI  
-> **Active Branch:** `feat/round2-production-mvp` (commit `6171c90`)  
 > **Live Frontend:** https://supplychainguardian.vercel.app  
+> **Business Model & SDG Impact:** [docs/BUSINESS_MODEL.md](./BUSINESS_MODEL.md)  
 > **Event:** Aethermind 2026 (BUCC) — Track 2.5: Industry & Enterprise Automation · **Team AlterEGO**
 
 ---
@@ -10,8 +10,8 @@
 ## 1. Overview & Problem Solved
 **SupplyChain Guardian AI** is a predictive supply-chain control tower and contract copilot built for Bangladesh Ready-Made Garment (RMG) export factories.
 
-- **Core RMG Pain:** Unlogged handwritten Bangla/English paper challans hide true yarn deficits (e.g., `2,200 kg` required vs. `800 kg` free = `1,400 kg` deficit on `PO #409`). Just a 3–5 day yarn or trim delay misses Chattogram vessel cut-offs, triggering `$25,000–$80,000+` emergency air-freight penalties or `§7.2` `2%/day` liquidated damages.
-- **Zero-ERP Replacement:** Plugs in over Excel, WhatsApp, and local ERPs in 48 hours—extracting Bangla/English challans, scoring supplier delay risk with XGBoost, optimizing buyer-approved mill switches with SciPy MILP, and answering contract/stock queries via whitelisted SQL + ChromaDB RAG while keeping managers in 100% sign-off control.
+- **Core RMG Pain:** Unlogged paper/PDF Bangla & English challans hide true yarn deficits (e.g., `2,200 kg` required vs. `800 kg` free = `1,400 kg` deficit on `PO #409`). Just a 3–5 day yarn or trim delay misses Chattogram vessel cut-offs, triggering `$25,000–$80,000+` emergency air-freight penalties or `§7.2` `2%/day` liquidated damages.
+- **Zero-ERP Replacement:** Plugs in over Excel/CSV exports (`POST /api/v1/pos/import-csv`) in 48 hours—extracting printed/PDF Bangla & English challans via PyMuPDF + OpenCV + Tesseract, scoring supplier delay risk with a 387-row multi-factor XGBoost model, optimizing buyer-approved mill switches with SciPy MILP, and answering multi-PO contract/stock queries via whitelisted ORM + ChromaDB RAG while keeping managers in 100% sign-off control.
 
 ---
 
@@ -93,6 +93,8 @@ Every decision endpoint returns an explicit, fail-closed `verdict` and `directiv
 | `POST /api/v1/auth/demo-switch` | Public *(only when `DEMO_MODE=true`)* | Issues short-lived (15m) JWT pinned to sandbox `fac-gazipur-knit-001` (returns `404` when `DEMO_MODE=false`) |
 | `GET /api/v1/dashboard` | All authenticated | Live PO counts, yarn deficit, air-freight exposure (`null` for `Buying House`) |
 | `GET /api/v1/pos` | All authenticated | Tenant-scoped POs; `Buying House` scoped to `Buyer-EU-07` via strict allowlist schema |
+| `POST /api/v1/pos` | `Merchandiser`, `Factory MD` | Creates a new Purchase Order + yarn BOM item with SHA-256 audit entry |
+| `POST /api/v1/pos/import-csv` | `Merchandiser`, `Factory MD` | Zero-ERP Excel/CSV bulk PO & BOM intake with formula-injection sanitization |
 | `GET /api/v1/bom/{po_number}` | `Merchandiser` | Live BOM requirements, on-hand, allocated, free stock, and deficits (`403` for `Buying House`) |
 | `POST /api/v1/ocr/challans/extract` | `Merchandiser` | Bangla/English challan normalization + `Decimal` math gate |
 | `POST /api/v1/ocr/challans` | `Merchandiser` | File upload (PNG/JPEG/PDF) with bomb/magic-byte validation + OpenCV deskew/CLAHE |
@@ -141,12 +143,12 @@ npm run build     # Production build with code-split chunks
 npm run dev       # Starts Vite on http://localhost:5173
 ```
 
-### Backend & Automated 7-Gate Release Verifier
+### Backend & Automated 13-Gate Release Verifier
 ```bash
 cd SupplyChainGuardianAI
 pip install -r backend/requirements.txt
-pytest backend/tests -v                # 7 security, AI & PDF tests
-python backend/run_release_gates.py    # Runs all 7 safety gates -> RELEASE_PERMITTED
+pytest backend/tests -v                # 15 security, AI, CSV, multi-PO & PDF tests
+python backend/run_release_gates.py    # Runs all 13 safety gates -> RELEASE_PERMITTED
 uvicorn app.main:app --app-dir backend --reload --port 8000
 ```
 

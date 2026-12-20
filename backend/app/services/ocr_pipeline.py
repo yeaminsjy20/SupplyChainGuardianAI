@@ -14,6 +14,11 @@ except ImportError:  # pragma: no cover
     pytesseract = None
     TessOutput = None
 
+try:
+    import pymupdf
+except ImportError:  # pragma: no cover
+    pymupdf = None
+
 from app.config import settings
 from app.core.calc import normalize_bangla_numerals, parse_clean_decimal, verify_challan_math
 from app.core.contract import CANONICAL_VERDICT_DIRECTIVE_MAP, Verdict
@@ -57,10 +62,27 @@ def validate_and_sanitize_upload(raw_bytes: bytes, filename: str) -> tuple[str, 
         )
 
     if detected == "application/pdf":
-        raise HTTPException(
-            status_code=415,
-            detail="PDF rasterization is not yet enabled; please upload a PNG or JPEG photo of the challan.",
-        )
+        if pymupdf is None:
+            raise HTTPException(
+                status_code=415,
+                detail="PyMuPDF is not installed; please upload a PNG or JPEG photo of the challan.",
+            )
+        try:
+            doc = pymupdf.open(stream=raw_bytes, filetype="pdf")
+            if doc.page_count < 1:
+                raise HTTPException(status_code=400, detail="PDF contains no pages.")
+            page = doc.load_page(0)
+            pix = page.get_pixmap(dpi=220, alpha=False)
+            if pix.width > MAX_DIM or pix.height > MAX_DIM:
+                scale = min(MAX_DIM / pix.width, MAX_DIM / pix.height)
+                pix = page.get_pixmap(matrix=pymupdf.Matrix(scale, scale), alpha=False)
+            clean_png = pix.tobytes("png")
+            doc.close()
+            return detected, clean_png
+        except HTTPException:
+            raise
+        except Exception as exc:
+            raise HTTPException(status_code=400, detail="Corrupted or unreadable PDF challan.") from exc
 
     try:
         with Image.open(io.BytesIO(raw_bytes)) as img:

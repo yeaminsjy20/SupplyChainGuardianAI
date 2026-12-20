@@ -1,5 +1,7 @@
 from collections import defaultdict
+import csv
 from decimal import Decimal
+import io
 import time
 import uuid
 
@@ -18,7 +20,7 @@ from app.core.auth import (
     get_current_user,
     require_roles,
 )
-from app.core.calc import bom_required_kg, evaluate_switch, to_decimal, verify_challan_math
+from app.core.calc import bom_required_kg, evaluate_switch, sanitize_spreadsheet_cell, to_decimal, verify_challan_math
 from app.core.contract import CANONICAL_VERDICT_DIRECTIVE_MAP, Verdict
 from app.db.models import (
     ApprovalDraftRecord,
@@ -167,11 +169,16 @@ def auth_demo_switch(req: DemoSwitchRequest):
 def get_dashboard(user: AuthContext = Depends(get_current_user)):
     with scoped_session(user.factory_id, user.buyer_scope_id) as db:
         pos = db.query(PurchaseOrder).all()
-        yarn = db.query(BomItem).filter(BomItem.po_number == "PO #409", BomItem.is_yarn == True).first()  # noqa: E712
+        all_yarns = db.query(BomItem).filter(BomItem.is_yarn == True).all()  # noqa: E712
         deficit_kg = 0
-        if yarn and yarn.grams_per_unit:
-            req = bom_required_kg(yarn.po_qty, yarn.grams_per_unit, yarn.wastage_pct)
-            deficit_kg = max(0, req - max(0, yarn.on_hand - yarn.allocated))
+        total_portfolio_deficit_kg = 0
+        for y_item in all_yarns:
+            if y_item.grams_per_unit:
+                req = bom_required_kg(y_item.po_qty, y_item.grams_per_unit, y_item.wastage_pct)
+                item_def = max(0, req - max(0, y_item.on_hand - y_item.allocated))
+                total_portfolio_deficit_kg += item_def
+                if y_item.po_number == "PO #409":
+                    deficit_kg = item_def
 
         at_risk = sum(1 for p in pos if p.risk != "healthy")
         if user.is_buying_house:
@@ -180,6 +187,7 @@ def get_dashboard(user: AuthContext = Depends(get_current_user)):
                 "at_risk_pos": at_risk,
                 "air_freight_risk_usd": None,
                 "yarn_deficit_kg": deficit_kg,
+                "total_portfolio_yarn_deficit_kg": total_portfolio_deficit_kg,
                 "privacy_masked": True,
                 "buyer_scope_id": user.buyer_scope_id,
             }
@@ -189,6 +197,7 @@ def get_dashboard(user: AuthContext = Depends(get_current_user)):
             "at_risk_pos": at_risk,
             "air_freight_risk_usd": round(total_air, 2),
             "yarn_deficit_kg": deficit_kg,
+            "total_portfolio_yarn_deficit_kg": total_portfolio_deficit_kg,
             "privacy_masked": False,
         }
 
@@ -238,6 +247,185 @@ def list_pos(user: AuthContext = Depends(get_current_user)):
             }
             for p in pos
         ]
+
+
+class CreatePoRequest(BaseModel):
+    po_number: str = Field(..., min_length=2, max_length=32)
+    buyer_code: str = Field(..., min_length=2, max_length=64)
+    supplier_name: str = Field(..., min_length=2, max_length=160)
+    style: str = Field(..., min_length=2, max_length=160)
+    qty: int = Field(..., gt=0, le=1_000_000)
+    etd: str = Field(default="2026-12-28")
+    days_to_cutoff: int = Field(default=14, ge=0, le=180)
+    vessel_name: str = Field(default="MV Chattogram Feeder V.19")
+    air_freight_risk_usd: float = Field(default=15000.0, ge=0.0)
+    unit_price_usd: float = Field(default=5.50, ge=0.0)
+    cm_cost_usd: float = Field(default=1.25, ge=0.0)
+    grams_per_unit: int = Field(default=200, ge=50, le=2000)
+    wastage_pct: float = Field(default=10.0, ge=0.0, le=40.0)
+    on_hand_kg: int = Field(default=0, ge=0)
+    notes: str = Field(default="")
+
+
+@app.post(f"{settings.api_prefix}/pos", status_code=201)
+def create_po(
+    req: CreatePoRequest,
+    user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
+):
+    po_num = sanitize_spreadsheet_cell(req.po_number.strip())
+    with scoped_session(user.factory_id) as db:
+        existing = db.query(PurchaseOrder).filter(PurchaseOrder.po_number == po_num).first()
+        if existing:
+            raise HTTPException(status_code=409, detail=f"{po_num} already exists in this factory.")
+
+        req_kg = bom_required_kg(req.qty, req.grams_per_unit, req.wastage_pct)
+        readiness = min(100, int(round((req.on_hand_kg / max(1, req_kg)) * 100)))
+        risk = "critical" if readiness < 60 or req.days_to_cutoff <= 7 else "warning" if readiness < 90 else "healthy"
+        status_txt = "At Risk" if risk == "critical" else "Cut-Off Watch" if risk == "warning" else "Ready to Ship"
+
+        po_id = f"po-{uuid.uuid4().hex[:8]}"
+        po = PurchaseOrder(
+            id=po_id,
+            factory_id=user.factory_id,
+            po_number=po_num,
+            buyer_code=sanitize_spreadsheet_cell(req.buyer_code.strip()),
+            supplier_name=sanitize_spreadsheet_cell(req.supplier_name.strip()),
+            style=sanitize_spreadsheet_cell(req.style.strip()),
+            qty=req.qty,
+            etd=req.etd,
+            days_to_cutoff=req.days_to_cutoff,
+            vessel_name=sanitize_spreadsheet_cell(req.vessel_name.strip()),
+            bom_readiness_pct=readiness,
+            status=status_txt,
+            risk=risk,
+            air_freight_risk_usd=req.air_freight_risk_usd,
+            unit_price_usd=req.unit_price_usd,
+            cm_cost_usd=req.cm_cost_usd,
+            notes=sanitize_spreadsheet_cell(req.notes.strip()),
+        )
+        bom = BomItem(
+            id=f"bom-{uuid.uuid4().hex[:8]}",
+            factory_id=user.factory_id,
+            po_number=po_num,
+            material="Combed Cotton Yarn (30s)",
+            spec=f"{req.grams_per_unit} g/unit + {req.wastage_pct}% wastage",
+            unit="kg",
+            is_yarn=True,
+            po_qty=req.qty,
+            grams_per_unit=req.grams_per_unit,
+            wastage_pct=req.wastage_pct,
+            on_hand=req.on_hand_kg,
+            allocated=0,
+            unit_price_usd=3.20,
+            cm_impact_usd=0.42,
+        )
+        db.add(po)
+        db.add(bom)
+        entry = append_audit_log(db, user.factory_id, user.user_id, user.role, "Created PO", f"{po_num} ({req.qty} pcs)")
+        db.commit()
+        return {
+            "id": po.id,
+            "po_number": po.po_number,
+            "buyer_code": po.buyer_code,
+            "bom_readiness_pct": po.bom_readiness_pct,
+            "required_yarn_kg": req_kg,
+            "risk": po.risk,
+            "audit_hash": entry.entry_hash,
+        }
+
+
+@app.post(f"{settings.api_prefix}/pos/import-csv")
+async def import_pos_csv(
+    file: UploadFile = File(...),
+    user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
+):
+    """Zero-ERP Excel/CSV PO & Yarn BOM intake with formula-injection sanitization."""
+    raw = await file.read()
+    if not raw or len(raw) > 2 * 1024 * 1024:
+        raise HTTPException(status_code=413, detail="CSV file must be non-empty and <= 2 MB.")
+    try:
+        text = raw.decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        raise HTTPException(status_code=400, detail="CSV must be UTF-8 encoded.") from exc
+
+    reader = csv.DictReader(io.StringIO(text))
+    required_cols = {"po_number", "buyer_code", "supplier_name", "style", "qty"}
+    if not reader.fieldnames or not required_cols.issubset({c.strip().lower() for c in reader.fieldnames}):
+        raise HTTPException(
+            status_code=422,
+            detail=f"CSV must include columns: {sorted(required_cols)}",
+        )
+
+    imported, skipped = [], []
+    with scoped_session(user.factory_id) as db:
+        for row in reader:
+            norm = {k.strip().lower(): (v or "").strip() for k, v in row.items() if k}
+            po_num = sanitize_spreadsheet_cell(norm.get("po_number", ""))
+            if not po_num:
+                continue
+            if db.query(PurchaseOrder).filter(PurchaseOrder.po_number == po_num).first():
+                skipped.append(po_num)
+                continue
+            qty = max(1, int(float(norm.get("qty") or 1000)))
+            grams = max(50, int(float(norm.get("grams_per_unit") or 200)))
+            on_hand = max(0, int(float(norm.get("on_hand_kg") or 0)))
+            days_cut = max(0, int(float(norm.get("days_to_cutoff") or 14)))
+            air_usd = max(0.0, float(norm.get("air_freight_risk_usd") or 12000.0))
+            req_kg = bom_required_kg(qty, grams, 10.0)
+            readiness = min(100, int(round((on_hand / max(1, req_kg)) * 100)))
+            risk = "critical" if readiness < 60 or days_cut <= 7 else "warning" if readiness < 90 else "healthy"
+
+            db.add(
+                PurchaseOrder(
+                    id=f"po-{uuid.uuid4().hex[:8]}",
+                    factory_id=user.factory_id,
+                    po_number=po_num,
+                    buyer_code=sanitize_spreadsheet_cell(norm.get("buyer_code", "Buyer-EU-07")),
+                    supplier_name=sanitize_spreadsheet_cell(norm.get("supplier_name", "Supplier B (Gazipur)")),
+                    style=sanitize_spreadsheet_cell(norm.get("style", "Export Knit Program")),
+                    qty=qty,
+                    etd=norm.get("etd") or "2026-12-28",
+                    days_to_cutoff=days_cut,
+                    vessel_name=sanitize_spreadsheet_cell(norm.get("vessel_name") or "MV Chattogram Feeder V.19"),
+                    bom_readiness_pct=readiness,
+                    status="At Risk" if risk == "critical" else "Cut-Off Watch" if risk == "warning" else "Ready to Ship",
+                    risk=risk,
+                    air_freight_risk_usd=air_usd,
+                    unit_price_usd=float(norm.get("unit_price_usd") or 5.50),
+                    cm_cost_usd=float(norm.get("cm_cost_usd") or 1.25),
+                    notes="Imported via Zero-ERP CSV intake",
+                )
+            )
+            db.add(
+                BomItem(
+                    id=f"bom-{uuid.uuid4().hex[:8]}",
+                    factory_id=user.factory_id,
+                    po_number=po_num,
+                    material="Combed Cotton Yarn (30s)",
+                    spec=f"{grams} g/unit + 10% wastage",
+                    unit="kg",
+                    is_yarn=True,
+                    po_qty=qty,
+                    grams_per_unit=grams,
+                    wastage_pct=10.0,
+                    on_hand=on_hand,
+                    allocated=0,
+                    unit_price_usd=3.20,
+                    cm_impact_usd=0.42,
+                )
+            )
+            imported.append(po_num)
+
+        entry = append_audit_log(
+            db, user.factory_id, user.user_id, user.role, "Imported POs CSV", f"{len(imported)} imported, {len(skipped)} skipped"
+        )
+        db.commit()
+        return {
+            "imported_count": len(imported),
+            "imported_pos": imported,
+            "skipped_pos": skipped,
+            "audit_hash": entry.entry_hash,
+        }
 
 
 # --- BOM (Merchandiser only) ---

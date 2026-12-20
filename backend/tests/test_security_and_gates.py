@@ -505,18 +505,35 @@ def test_b3_approvals_crud_patch_and_dynamic_pdf():
     assert "APPROVED" in pdf_text
 
 
-def test_b4_ocr_review_gate_and_pdf_415():
+def test_b4_ocr_review_gate_and_pdf_rasterization():
     mr_hdr = token_for("Merchandiser")
     client.post("/api/v1/demo/reset", headers=mr_hdr)
 
-    # PDF upload returns 415 until rasterization exists
-    pdf_resp = client.post(
+    # Corrupted PDF upload returns 400
+    bad_pdf = client.post(
         "/api/v1/ocr/challans",
-        files={"file": ("doc.pdf", b"%PDF-1.4\n%fake", "application/pdf")},
+        files={"file": ("broken.pdf", b"%PDF-1.4\n%fake", "application/pdf")},
         data={"po_ref": "PO #409", "unit": "kg"},
         headers=mr_hdr,
     )
-    assert pdf_resp.status_code == 415
+    assert bad_pdf.status_code == 400
+
+    # Valid PDF challan is rasterized via PyMuPDF and accepted (200)
+    import pymupdf
+    doc = pymupdf.open()
+    page = doc.new_page(width=400, height=200)
+    page.insert_text((30, 50), "Qty 1200\nRate 3.20\nTotal 3840.00")
+    valid_pdf_bytes = doc.tobytes()
+    doc.close()
+
+    good_pdf = client.post(
+        "/api/v1/ocr/challans",
+        files={"file": ("challan.pdf", valid_pdf_bytes, "application/pdf")},
+        data={"po_ref": "PO #409", "unit": "kg"},
+        headers=mr_hdr,
+    )
+    assert good_pdf.status_code == 200
+    assert good_pdf.json()["id"].startswith("ch-")
 
     # Upload checked-in PNG fixture -> needs_review, PATCH review clears it, commit succeeds
     fixture_png = os.path.abspath(
@@ -587,3 +604,56 @@ def test_b6_cross_factory_token_isolation():
     # Competitor factory sees ONLY PO #999 and NEVER sees Gazipur PO #409
     o_pos = client.get("/api/v1/pos", headers=other_hdr).json()
     assert [p["po_number"] for p in o_pos] == ["PO #999"]
+
+
+def test_b7_multi_po_creation_csv_import_and_copilot():
+    mr_hdr = token_for("Merchandiser")
+    client.post("/api/v1/demo/reset", headers=mr_hdr)
+
+    # 1. Create a new PO dynamically
+    created = client.post(
+        "/api/v1/pos",
+        json={
+            "po_number": "PO #520",
+            "buyer_code": "Buyer-EU-07",
+            "supplier_name": "Mill C (Savartex Reserve)",
+            "style": "5,000 Organic Tees",
+            "qty": 5000,
+            "days_to_cutoff": 10,
+            "on_hand_kg": 400,
+        },
+        headers=mr_hdr,
+    )
+    assert created.status_code == 201
+    assert created.json()["po_number"] == "PO #520"
+    assert len(created.json()["audit_hash"]) == 64
+
+    # 2. Zero-ERP CSV import with formula-injection neutralization
+    csv_payload = (
+        "po_number,buyer_code,supplier_name,style,qty,days_to_cutoff,on_hand_kg\n"
+        "PO #521,Buyer-UK-03,Mill A,=CMD() Fleece,4000,12,500\n"
+    ).encode("utf-8")
+    imp = client.post(
+        "/api/v1/pos/import-csv",
+        files={"file": ("factory_pos.csv", csv_payload, "text/csv")},
+        headers=mr_hdr,
+    )
+    assert imp.status_code == 200
+    assert imp.json()["imported_count"] == 1
+    assert imp.json()["imported_pos"] == ["PO #521"]
+
+    # 3. Multi-PO Copilot answers about PO #520 and portfolio summary (not hardcoded to PO #409)
+    c520 = client.post("/api/v1/copilot/query", json={"query": "What is the yarn deficit for PO #520?"}, headers=mr_hdr)
+    assert c520.status_code == 200
+    assert "PO #520" in c520.json()["summary"]
+
+    c_all = client.post("/api/v1/copilot/query", json={"query": "Show all POs portfolio risk summary"}, headers=mr_hdr)
+    assert c_all.status_code == 200
+    assert c_all.json()["sql"]["template_name"] == "portfolio_po_risk_summary"
+    assert len(c_all.json()["sql"]["rows"]) >= 6
+
+    # 4. Upgraded XGBoost metrics are sufficient and all 4 features have non-zero weight
+    sups = client.get("/api/v1/suppliers", headers=mr_hdr).json()
+    assert sups["metrics"]["sufficient"] is True
+    assert sups["metrics"]["total_rows"] >= 300
+    assert all(f["weightPct"] > 0 for f in sups["feature_importance"])

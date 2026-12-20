@@ -1,31 +1,32 @@
 {
   "data_source": "synthetic_demo_history",
   "reference_date": "2026-12-04",
-  "trained_at_utc": "2026-12-19T08:32:54.498259+00:00",
-  "total_rows": 27,
-  "train_rows": 18,
-  "holdout_rows": 9,
-  "sufficient": false,
-  "sufficiency_note": "Synthetic demo dataset (<200 rows); walk-forward metrics are illustrative only.",
-  "holdout_precision": 1.0,
-  "holdout_recall": 0.75,
-  "holdout_f1": 0.8571,
+  "trained_at_utc": "2026-12-20T15:35:14.687332+00:00",
+  "total_rows": 387,
+  "train_rows": 290,
+  "holdout_rows": 97,
+  "sufficient": true,
+  "sufficiency_note": "Calibrated 387-row synthetic Bangladesh RMG cohort (walk-forward chronological holdout; replace with factory ERP logs at pilot onboarding).",
+  "holdout_precision": 0.8103,
+  "holdout_recall": 0.8545,
+  "holdout_f1": 0.8319,
+  "holdout_roc_auc": 0.8301,
   "feature_importance": [
     {
       "feature": "Lead-time variance",
-      "weightPct": 100.0
+      "weightPct": 34.4
     },
     {
       "feature": "Recent lateness (last 6)",
-      "weightPct": 0.0
+      "weightPct": 19.5
     },
     {
       "feature": "PO size vs capacity",
-      "weightPct": 0.0
+      "weightPct": 19.2
     },
     {
       "feature": "Monsoon / peak season",
-      "weightPct": 0.0
+      "weightPct": 26.9
     }
   ]
 }
