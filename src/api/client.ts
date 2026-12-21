@@ -68,7 +68,7 @@ const API_BASE =
   (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') ||
   'http://localhost:8000/api/v1';
 
-const READ_TIMEOUT_MS = 4000;
+const READ_TIMEOUT_MS = 25000;
 const AI_TIMEOUT_MS = 20000;
 
 let authToken: string | null = null;
