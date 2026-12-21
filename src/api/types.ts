@@ -310,6 +310,18 @@ export const challanExtractionSchema = z.object({
   math_gate_passed: z.boolean(),
   needs_review: z.boolean().optional(),
   engine: z.string().optional(),
+  tesseract_languages: z.array(z.string()).optional(),
+  preview_data_url: z.string().nullable().optional(),
+  raw_text: z.string().optional(),
+  detected_challan_no: z.string().optional(),
+  detected_date_text: z.string().optional(),
+  detected_po_number: z.string().optional(),
+  detected_supplier_name: z.string().optional(),
+  detected_material: z.string().optional(),
+  detected_unit: z.string().optional(),
+  detected_qty_display: z.string().optional(),
+  detected_price_display: z.string().optional(),
+  detected_total_display: z.string().optional(),
   fields: z
     .array(
       z.object({

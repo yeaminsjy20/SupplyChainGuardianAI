@@ -1311,9 +1311,12 @@ async def upload_challan_file(
     check_rate_limit(f"ocr:{user.factory_id}")
     effective_challan_no = (challan_no or "").strip() or f"CH-UPL-{uuid.uuid4().hex[:6].upper()}"
     clean_png = None
+    pdf_bytes = None
     if file is not None:
         raw = await file.read()
-        _, clean_png = validate_and_sanitize_upload(raw, file.filename or "upload")
+        detected_mime, clean_png = validate_and_sanitize_upload(raw, file.filename or "upload")
+        if detected_mime == "application/pdf":
+            pdf_bytes = raw
 
     has_fields = all(v is not None and v.strip() != "" for v in (raw_qty, raw_unit_price, raw_total))
     if has_fields:
@@ -1336,6 +1339,7 @@ async def upload_challan_file(
             material=material,
             clean_png=clean_png,
             unit=unit,
+            pdf_bytes=pdf_bytes,
         )
     else:
         verdict = Verdict.MATH_MISMATCH
@@ -1360,15 +1364,51 @@ async def upload_challan_file(
         }
 
     with scoped_session(user.factory_id) as db:
-        _validate_po_and_bom_line(db, po_ref, unit)
+        # Use OCR-detected metadata when available so DB records match the actual uploaded challan
+        det_po = (res.get("detected_po_number") or "").strip()
+        det_unit = (res.get("detected_unit") or "").strip()
+        det_supplier = (res.get("detected_supplier_name") or "").strip()
+        det_material = (res.get("detected_material") or "").strip()
+        det_challan_no = (res.get("detected_challan_no") or "").strip()
+
+        persisted_po = po_ref
+        persisted_unit = unit
+        if det_po and det_po != po_ref:
+            po_match = db.query(PurchaseOrder).filter(PurchaseOrder.po_number == det_po).first()
+            if po_match is not None:
+                bom_match = db.query(BomItem).filter(
+                    BomItem.po_number == det_po,
+                    BomItem.unit == (det_unit or unit),
+                ).first()
+                if bom_match is not None:
+                    persisted_po = det_po
+                    persisted_unit = det_unit or unit
+        elif det_unit and det_unit != unit:
+            bom_match = db.query(BomItem).filter(
+                BomItem.po_number == po_ref,
+                BomItem.unit == det_unit,
+            ).first()
+            if bom_match is not None:
+                persisted_unit = det_unit
+
+        persisted_challan_no = (challan_no or "").strip() or det_challan_no or effective_challan_no
+        persisted_supplier = det_supplier or supplier_name
+        persisted_material = det_material or material
+
+        if not (challan_no or "").strip() and det_challan_no:
+            existing_ch = db.query(ChallanUpload).filter(ChallanUpload.challan_no == det_challan_no).first()
+            if existing_ch and existing_ch.status == "committed":
+                persisted_challan_no = effective_challan_no
+
+        _validate_po_and_bom_line(db, persisted_po, persisted_unit)
         challan_id = _persist_pending_challan(
             db=db,
             factory_id=user.factory_id,
-            challan_no=effective_challan_no,
-            po_number=po_ref,
-            supplier_name=supplier_name,
-            material=material,
-            unit=unit,
+            challan_no=persisted_challan_no,
+            po_number=persisted_po,
+            supplier_name=persisted_supplier,
+            material=persisted_material,
+            unit=persisted_unit,
             extracted_qty=res["extracted_qty"],
             extracted_unit_price_usd=res["extracted_unit_price_usd"],
             extracted_total_usd=res["extracted_total_usd"],
@@ -1377,6 +1417,11 @@ async def upload_challan_file(
             ocr_engine=res.get("engine", "tesseract"),
         )
         db.commit()
+    res["challan_no"] = persisted_challan_no
+    res["po_number"] = persisted_po
+    res["supplier_name"] = persisted_supplier
+    res["material"] = persisted_material
+    res["unit"] = persisted_unit
     return {"id": challan_id, **res}
 
 

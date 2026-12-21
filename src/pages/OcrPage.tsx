@@ -22,6 +22,24 @@ export const OcrPage: React.FC = () => {
   const [needsReview, setNeedsReview] = useState(false);
   const [fieldBoxes, setFieldBoxes] = useState<Array<{ name: string; box: [number, number, number, number] }>>([]);
   const [previewSize, setPreviewSize] = useState({ width: 1, height: 1 });
+  const [uploadedMeta, setUploadedMeta] = useState<{
+    filename: string;
+    challanNo: string;
+    dateText: string;
+    poNumber: string;
+    supplierName: string;
+    material: string;
+    unit: string;
+    qtyDisplay: string;
+    priceDisplay: string;
+    totalDisplay: string;
+    rawText: string;
+    engine: string;
+    langs: string[];
+    banglaNormalized: { qty: string; unit_price: string; total: string };
+    fieldConfidence: Record<string, number>;
+  } | null>(null);
+  const [showRawText, setShowRawText] = useState(false);
   const [selectedSample, setSelectedSample] = useState<ChallanSample>(CHALLAN_SAMPLES[0]);
   const [stage, setStage] = useState<1 | 2 | 3>(3);
   const [animating, setAnimating] = useState(false);
@@ -37,7 +55,8 @@ export const OcrPage: React.FC = () => {
     setUploadNote(null);
     setNeedsReview(false);
     setFieldBoxes([]);
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
+    setUploadedMeta(null);
+    if (previewUrl && previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
     setPreviewUrl(null);
     setPoRef(sample.poRef);
     setQty(sample.normalizedQty);
@@ -191,9 +210,9 @@ export const OcrPage: React.FC = () => {
       type: 'RECORD_LEDGER_ROW',
       payload: {
         challanNo: committed.body.challan_no,
-        supplier: selectedSample.supplierEnglish,
+        supplier: uploadedMeta?.supplierName || selectedSample.supplierEnglish,
         poRef: committed.body.po_number,
-        material: selectedSample.materialEnglish,
+        material: uploadedMeta?.material || selectedSample.materialEnglish,
         qty,
         unit: committed.body.unit,
         totalUsd,
@@ -216,7 +235,7 @@ export const OcrPage: React.FC = () => {
         title: uploaded.offline ? 'API unavailable' : `Upload failed (${uploaded.status})`,
         description:
           uploaded.status === 415
-            ? 'Upload a PNG or JPEG. PDF is not enabled yet.'
+            ? 'Upload a PNG, JPEG, or PDF challan.'
             : 'The file was not read.',
       });
       return;
@@ -233,10 +252,39 @@ export const OcrPage: React.FC = () => {
         return [{ name: field.name, box: box as [number, number, number, number] }];
       }),
     );
-    if (previewUrl) URL.revokeObjectURL(previewUrl);
-    setPreviewUrl(URL.createObjectURL(file));
+    if (previewUrl && previewUrl.startsWith('blob:')) URL.revokeObjectURL(previewUrl);
+    setPreviewUrl(uploaded.body.preview_data_url || URL.createObjectURL(file));
+    const langs = uploaded.body.tesseract_languages ?? [];
+    const engine = uploaded.body.engine ?? 'ocr';
+    const detectedPo = uploaded.body.detected_po_number || uploaded.body.po_number;
+    if (detectedPo) {
+      setPoRef(detectedPo);
+    }
+    const confMap: Record<string, number> = {};
+    for (const f of uploaded.body.fields ?? []) {
+      if (typeof f.confidence === 'number') confMap[f.name] = f.confidence;
+    }
+    setUploadedMeta({
+      filename: file.name,
+      challanNo: uploaded.body.detected_challan_no || uploaded.body.challan_no,
+      dateText: uploaded.body.detected_date_text || '—',
+      poNumber: detectedPo,
+      supplierName: uploaded.body.detected_supplier_name || uploaded.body.supplier_name,
+      material: uploaded.body.detected_material || uploaded.body.material,
+      unit: uploaded.body.detected_unit || uploaded.body.unit || 'kg',
+      qtyDisplay: uploaded.body.detected_qty_display || String(uploaded.body.extracted_qty),
+      priceDisplay: uploaded.body.detected_price_display || `$${uploaded.body.extracted_unit_price_usd.toFixed(2)}`,
+      totalDisplay: uploaded.body.detected_total_display || `$${uploaded.body.extracted_total_usd.toFixed(2)}`,
+      rawText: uploaded.body.raw_text || '',
+      engine,
+      langs,
+      banglaNormalized: uploaded.body.bangla_normalized,
+      fieldConfidence: confMap,
+    });
+    setShowRawText(false);
+    const langInfo = langs.length ? ` (${langs.join('+')})` : '';
     setUploadNote(
-      `${uploaded.body.id} · ${uploaded.body.engine ?? 'ocr'} · needs review: ${uploaded.body.needs_review ? 'yes' : 'no'}`,
+      `${uploaded.body.id} · ${engine}${langInfo} · needs review: ${uploaded.body.needs_review ? 'yes' : 'no'}`,
     );
     setStage(3);
   };
@@ -272,41 +320,13 @@ export const OcrPage: React.FC = () => {
             <label className="inline-flex items-center justify-center gap-2 pt-2 text-xs font-semibold text-slate-700">
               <input
                 type="file"
-                accept="image/png,image/jpeg"
+                accept="image/png,image/jpeg,application/pdf,.pdf"
                 className="text-xs"
                 onChange={(event) => void handleFile(event.target.files?.[0])}
               />
             </label>
           )}
           {uploadNote && <p className="text-xs text-slate-600">{uploadNote}</p>}
-          {previewUrl && (
-            <div className="relative mx-auto mt-2 inline-block max-w-full">
-              <img
-                src={previewUrl}
-                alt="Uploaded challan preview"
-                className="max-h-48 rounded-lg border border-slate-200"
-                onLoad={(event) => {
-                  setPreviewSize({
-                    width: event.currentTarget.naturalWidth || 1,
-                    height: event.currentTarget.naturalHeight || 1,
-                  });
-                }}
-              />
-              {fieldBoxes.map((field) => (
-                <span
-                  key={field.name}
-                  className="pointer-events-none absolute border-2 border-teal-500"
-                  style={{
-                    left: `${(field.box[0] / previewSize.width) * 100}%`,
-                    top: `${(field.box[1] / previewSize.height) * 100}%`,
-                    width: `${(field.box[2] / previewSize.width) * 100}%`,
-                    height: `${(field.box[3] / previewSize.height) * 100}%`,
-                  }}
-                  title={field.name}
-                />
-              ))}
-            </div>
-          )}
           <div className="flex flex-wrap justify-center gap-2 pt-2">
             {CHALLAN_SAMPLES.map((sample) => (
               <Button
@@ -324,81 +344,264 @@ export const OcrPage: React.FC = () => {
         <Stepper steps={steps} />
       </Card>
 
-      {/* Split View: Left HTML/CSS Challan, Right Editable Extracted Fields */}
+      {/* Split View: Dynamic OCR-Extracted Challan + Editable Extracted Fields */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        {/* Left: Paper Challan Mockup */}
-        <Card className="bg-[#FFFDF7] border-amber-200">
-          <div className="flex items-center justify-between border-b border-amber-200 pb-3 mb-4">
-            <div>
-              <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
-                {state.language === 'bn' ? 'সিমুলেটেড স্ক্যান করা পেপার চালান' : 'Simulated Scanned Paper Challan'}
-              </span>
-              <h3 className="text-base font-bold text-slate-900 mt-0.5">
-                {selectedSample.supplierBangla}
-              </h3>
-            </div>
-            <Badge variant="neutral">{selectedSample.challanNo}</Badge>
-          </div>
-
-          <div className="space-y-3 text-sm">
-            <div className="grid grid-cols-2 gap-2 text-xs bg-white/80 p-3 rounded-lg border border-amber-200/80">
-              <div>
-                <span className="text-slate-500 block">তারিখ (Date)</span>
-                <span className="font-semibold text-slate-900">{selectedSample.dateText}</span>
+        {uploadedMeta && previewUrl ? (
+          <Card className="bg-[#FFFDF7] border-amber-200">
+            <div className="flex flex-wrap items-center justify-between border-b border-amber-200 pb-3 mb-3 gap-2">
+              <div className="min-w-0">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-teal-700">
+                  {state.language === 'bn'
+                    ? 'ওসিআর থেকে পঠিত চালান'
+                    : 'OCR-Extracted Paper Challan'}
+                </span>
+                <h3 className="text-base font-bold text-slate-900 mt-0.5 truncate" title={uploadedMeta.supplierName}>
+                  {uploadedMeta.supplierName}
+                </h3>
               </div>
-              <div>
-                <span className="text-slate-500 block">রেফারেন্স (PO Ref)</span>
-                <span className="font-semibold text-slate-900">{selectedSample.poRef}</span>
-              </div>
+              <Badge variant="neutral">{uploadedMeta.challanNo}</Badge>
             </div>
 
-            <div className="bg-white/90 rounded-lg border border-amber-200 p-4 space-y-2.5">
-              <div className="flex justify-between text-xs border-b border-slate-100 pb-2">
-                <span className="text-slate-500">মালামালের বিবরণ (Item)</span>
-                <span className="font-semibold text-slate-900">{selectedSample.materialBangla}</span>
-              </div>
-              <div className="flex justify-between text-xs border-b border-slate-100 pb-2">
-                <span className="text-slate-500">পরিমাণ (Quantity)</span>
-                <span className="font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded">
-                  {selectedSample.banglaQtyRaw}
-                </span>
-              </div>
-              <div className="flex justify-between text-xs border-b border-slate-100 pb-2">
-                <span className="text-slate-500">একক দর (Unit Price)</span>
-                <span className="font-semibold text-slate-900">
-                  {isBuyingHouse ? t.hiddenPrivacy : selectedSample.banglaUnitPriceRaw}
-                </span>
-              </div>
-              <div className="flex justify-between text-xs">
-                <span className="text-slate-500">মোট মূল্য (Handwritten Total)</span>
+            <div className="flex flex-wrap items-center gap-1.5 mb-3">
+              {[
+                { label: 'Supplier', ok: Boolean(uploadedMeta.supplierName) },
+                { label: 'Challan No', ok: Boolean(uploadedMeta.challanNo) },
+                { label: 'Date', ok: uploadedMeta.dateText !== '—' },
+                { label: 'PO Ref', ok: Boolean(uploadedMeta.poNumber) },
+                { label: 'Item', ok: Boolean(uploadedMeta.material) },
+                {
+                  label:
+                    uploadedMeta.fieldConfidence.qty !== undefined
+                      ? `Qty ${Math.round(uploadedMeta.fieldConfidence.qty * 100)}%`
+                      : 'Qty',
+                  ok: uploadedMeta.fieldConfidence.qty !== undefined,
+                },
+                {
+                  label:
+                    uploadedMeta.fieldConfidence.unit_price !== undefined
+                      ? `Price ${Math.round(uploadedMeta.fieldConfidence.unit_price * 100)}%`
+                      : 'Price',
+                  ok: uploadedMeta.fieldConfidence.unit_price !== undefined,
+                },
+                {
+                  label:
+                    uploadedMeta.fieldConfidence.total !== undefined
+                      ? `Total ${Math.round(uploadedMeta.fieldConfidence.total * 100)}%`
+                      : 'Total',
+                  ok: uploadedMeta.fieldConfidence.total !== undefined,
+                },
+              ].map((item) => (
                 <span
-                  className={`font-bold px-2 py-0.5 rounded ${
-                    selectedSample.expectedPass
-                      ? 'bg-green-50 text-green-800'
-                      : 'bg-red-50 text-red-800'
+                  key={item.label}
+                  className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${
+                    item.ok
+                      ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                      : 'bg-slate-100 text-slate-500 border-slate-200'
                   }`}
                 >
-                  {isBuyingHouse ? t.hiddenPrivacy : selectedSample.banglaTotalRaw}
+                  {item.ok ? '✓' : '—'} {item.label}
                 </span>
-              </div>
-            </div>
-
-            {/* Bangla Numeral Normalization Highlight */}
-            <div className="rounded-lg bg-teal-50 border border-teal-200 p-3 flex items-center justify-between gap-2 text-xs">
-              <div className="flex items-center gap-2 text-teal-900 font-medium">
-                <Sparkles className="w-4 h-4 text-teal-600 shrink-0" />
-                <span>{state.language === 'bn' ? 'বাংলা সংখ্যার রূপান্তর:' : 'Bangla Numeral Normalization:'}</span>
-              </div>
-              <span className="font-mono font-bold text-teal-900 bg-white px-2 py-1 rounded border border-teal-200">
-                {selectedSample.banglaQtyRaw.split(' ')[0]} →{' '}
-                {normalizeBanglaNumerals(selectedSample.banglaQtyRaw.split(' ')[0])}
+              ))}
+              <span className="ml-auto font-mono text-[11px] text-slate-600 bg-white px-2 py-0.5 rounded border border-slate-200">
+                {uploadedMeta.engine}
+                {uploadedMeta.langs.length ? ` · ${uploadedMeta.langs.join('+')}` : ''}
               </span>
             </div>
-          </div>
-        </Card>
+
+            <div className="space-y-3 text-sm">
+              <div className="grid grid-cols-2 gap-2 text-xs bg-white/80 p-3 rounded-lg border border-amber-200/80">
+                <div>
+                  <span className="text-slate-500 block">তারিখ (Date)</span>
+                  <span className="font-semibold text-slate-900">{uploadedMeta.dateText}</span>
+                </div>
+                <div>
+                  <span className="text-slate-500 block">রেফারেন্স (PO Ref)</span>
+                  <span className="font-semibold text-slate-900">{uploadedMeta.poNumber}</span>
+                </div>
+              </div>
+
+              <div className="bg-white/90 rounded-lg border border-amber-200 p-4 space-y-2.5">
+                <div className="flex justify-between gap-2 text-xs border-b border-slate-100 pb-2">
+                  <span className="text-slate-500 shrink-0">মালামালের বিবরণ (Item)</span>
+                  <span className="font-semibold text-slate-900 text-right">{uploadedMeta.material}</span>
+                </div>
+                <div className="flex justify-between text-xs border-b border-slate-100 pb-2">
+                  <span className="text-slate-500">পরিমাণ (Quantity)</span>
+                  <span className="font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded">
+                    {uploadedMeta.qtyDisplay}
+                  </span>
+                </div>
+                <div className="flex justify-between text-xs border-b border-slate-100 pb-2">
+                  <span className="text-slate-500">একক দর (Unit Price)</span>
+                  <span className="font-semibold text-slate-900">
+                    {isBuyingHouse ? t.hiddenPrivacy : uploadedMeta.priceDisplay}
+                  </span>
+                </div>
+                <div className="flex justify-between text-xs">
+                  <span className="text-slate-500">মোট মূল্য (Extracted Total)</span>
+                  <span
+                    className={`font-bold px-2 py-0.5 rounded ${
+                      mathPasses ? 'bg-green-50 text-green-800' : 'bg-red-50 text-red-800'
+                    }`}
+                  >
+                    {isBuyingHouse ? t.hiddenPrivacy : uploadedMeta.totalDisplay}
+                  </span>
+                </div>
+              </div>
+
+              <div className="rounded-lg bg-teal-50 border border-teal-200 p-3 space-y-1.5 text-xs">
+                <div className="flex items-center gap-2 text-teal-900 font-medium">
+                  <Sparkles className="w-4 h-4 text-teal-600 shrink-0" />
+                  <span>
+                    {state.language === 'bn'
+                      ? 'বাংলা সংখ্যার রূপান্তর (লাইভ ওসিআর):'
+                      : 'Bangla Numeral Normalization (Live OCR):'}
+                  </span>
+                </div>
+                <div className="flex flex-wrap gap-2 font-mono text-[11px] text-teal-900">
+                  {uploadedMeta.banglaNormalized.qty && (
+                    <span className="bg-white px-2 py-0.5 rounded border border-teal-200">
+                      qty: {uploadedMeta.banglaNormalized.qty}
+                    </span>
+                  )}
+                  {uploadedMeta.banglaNormalized.unit_price && (
+                    <span className="bg-white px-2 py-0.5 rounded border border-teal-200">
+                      price: {uploadedMeta.banglaNormalized.unit_price}
+                    </span>
+                  )}
+                  {uploadedMeta.banglaNormalized.total && (
+                    <span className="bg-white px-2 py-0.5 rounded border border-teal-200">
+                      total: {uploadedMeta.banglaNormalized.total}
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Always-visible Preview with Bounding Boxes */}
+              <div className="relative mx-auto w-full overflow-hidden rounded-lg border border-slate-200 bg-white flex items-center justify-center p-2">
+                <div className="relative inline-block max-w-full">
+                  <img
+                    src={previewUrl}
+                    alt="Uploaded challan preview"
+                    className="max-h-64 w-auto rounded-lg"
+                    onLoad={(event) => {
+                      setPreviewSize({
+                        width: event.currentTarget.naturalWidth || 1,
+                        height: event.currentTarget.naturalHeight || 1,
+                      });
+                    }}
+                  />
+                  {fieldBoxes.map((field) => (
+                    <span
+                      key={field.name}
+                      className="pointer-events-none absolute border-2 border-teal-500 bg-teal-400/10"
+                      style={{
+                        left: `${(field.box[0] / previewSize.width) * 100}%`,
+                        top: `${(field.box[1] / previewSize.height) * 100}%`,
+                        width: `${(field.box[2] / previewSize.width) * 100}%`,
+                        height: `${(field.box[3] / previewSize.height) * 100}%`,
+                      }}
+                      title={field.name}
+                    />
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <span className="text-[11px] text-slate-500 truncate" title={uploadedMeta.filename}>
+                  Source file: {uploadedMeta.filename}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowRawText((v) => !v)}
+                  className="text-[11px] font-semibold text-teal-700 hover:text-teal-900 underline shrink-0"
+                >
+                  {showRawText ? 'Hide Raw OCR Text' : 'Show Raw OCR Text'}
+                </button>
+              </div>
+
+              {showRawText && (
+                <pre className="whitespace-pre-wrap rounded-lg border border-slate-200 bg-white p-3 font-mono text-xs text-slate-800 max-h-56 overflow-auto">
+                  {uploadedMeta.rawText || '(No text extracted)'}
+                </pre>
+              )}
+            </div>
+          </Card>
+        ) : (
+          state.apiMode !== 'live' && (
+            <Card className="bg-[#FFFDF7] border-amber-200">
+              <div className="flex items-center justify-between border-b border-amber-200 pb-3 mb-4">
+                <div>
+                  <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
+                    {state.language === 'bn' ? 'সিমুলেটেড স্ক্যান করা পেপার চালান' : 'Simulated Scanned Paper Challan'}
+                  </span>
+                  <h3 className="text-base font-bold text-slate-900 mt-0.5">
+                    {selectedSample.supplierBangla}
+                  </h3>
+                </div>
+                <Badge variant="neutral">{selectedSample.challanNo}</Badge>
+              </div>
+
+              <div className="space-y-3 text-sm">
+                <div className="grid grid-cols-2 gap-2 text-xs bg-white/80 p-3 rounded-lg border border-amber-200/80">
+                  <div>
+                    <span className="text-slate-500 block">তারিখ (Date)</span>
+                    <span className="font-semibold text-slate-900">{selectedSample.dateText}</span>
+                  </div>
+                  <div>
+                    <span className="text-slate-500 block">রেফারেন্স (PO Ref)</span>
+                    <span className="font-semibold text-slate-900">{selectedSample.poRef}</span>
+                  </div>
+                </div>
+
+                <div className="bg-white/90 rounded-lg border border-amber-200 p-4 space-y-2.5">
+                  <div className="flex justify-between text-xs border-b border-slate-100 pb-2">
+                    <span className="text-slate-500">মালামালের বিবরণ (Item)</span>
+                    <span className="font-semibold text-slate-900">{selectedSample.materialBangla}</span>
+                  </div>
+                  <div className="flex justify-between text-xs border-b border-slate-100 pb-2">
+                    <span className="text-slate-500">পরিমাণ (Quantity)</span>
+                    <span className="font-bold text-teal-800 bg-teal-50 px-2 py-0.5 rounded">
+                      {selectedSample.banglaQtyRaw}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-xs border-b border-slate-100 pb-2">
+                    <span className="text-slate-500">একক দর (Unit Price)</span>
+                    <span className="font-semibold text-slate-900">
+                      {isBuyingHouse ? t.hiddenPrivacy : selectedSample.banglaUnitPriceRaw}
+                    </span>
+                  </div>
+                  <div className="flex justify-between text-xs">
+                    <span className="text-slate-500">মোট মূল্য (Handwritten Total)</span>
+                    <span
+                      className={`font-bold px-2 py-0.5 rounded ${
+                        selectedSample.expectedPass
+                          ? 'bg-green-50 text-green-800'
+                          : 'bg-red-50 text-red-800'
+                      }`}
+                    >
+                      {isBuyingHouse ? t.hiddenPrivacy : selectedSample.banglaTotalRaw}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="rounded-lg bg-teal-50 border border-teal-200 p-3 flex items-center justify-between gap-2 text-xs">
+                  <div className="flex items-center gap-2 text-teal-900 font-medium">
+                    <Sparkles className="w-4 h-4 text-teal-600 shrink-0" />
+                    <span>{state.language === 'bn' ? 'বাংলা সংখ্যার রূপান্তর:' : 'Bangla Numeral Normalization:'}</span>
+                  </div>
+                  <span className="font-mono font-bold text-teal-900 bg-white px-2 py-1 rounded border border-teal-200">
+                    {selectedSample.banglaQtyRaw.split(' ')[0]} →{' '}
+                    {normalizeBanglaNumerals(selectedSample.banglaQtyRaw.split(' ')[0])}
+                  </span>
+                </div>
+              </div>
+            </Card>
+          )
+        )}
 
         {/* Right: Editable Extracted Fields + Math Gate */}
-        <Card>
+        <Card className={!(uploadedMeta && previewUrl) && state.apiMode === 'live' ? 'lg:col-span-2' : ''}>
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-sm font-bold text-slate-900">
               {state.language === 'bn'
@@ -456,7 +659,9 @@ export const OcrPage: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label htmlFor="ocr-qty" className="block text-xs font-semibold text-slate-700 mb-1">
-                  {state.language === 'bn' ? `পরিমাণ (${selectedSample.unit})` : `Qty (${selectedSample.unit})`}
+                  {state.language === 'bn'
+                    ? `পরিমাণ (${uploadedMeta?.unit || selectedSample.unit})`
+                    : `Qty (${uploadedMeta?.unit || selectedSample.unit})`}
                 </label>
                 <input
                   id="ocr-qty"
@@ -549,7 +754,11 @@ export const OcrPage: React.FC = () => {
             )}
 
             <div className="pt-2 flex flex-wrap items-center justify-between gap-2">
-              <span className="text-xs text-slate-500">{selectedSample.notes}</span>
+              <span className="text-xs text-slate-500">
+                {uploadedMeta
+                  ? `Extracted from ${uploadedMeta.filename} (${uploadedMeta.engine})`
+                  : selectedSample.notes}
+              </span>
               <Button
                 variant={mathPasses ? 'primary' : 'danger'}
                 onClick={handleVerifyCommit}

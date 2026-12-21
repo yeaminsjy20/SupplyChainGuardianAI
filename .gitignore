@@ -38,6 +38,10 @@ desktop.ini
 *.db-wal
 .venv/
 backend/.venv/
+backend/tessdata/
 __pycache__/
 .pytest_cache/
 backend/release_gating_report.json
+
+.vercel
+.env*
