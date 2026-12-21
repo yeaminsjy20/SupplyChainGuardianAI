@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta, timezone
 from typing import Callable
+import uuid
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 import jwt
@@ -10,6 +11,8 @@ from app.config import settings
 security = HTTPBearer(auto_error=False)
 
 VALID_ROLES = ("Merchandiser", "Factory MD", "Buying House")
+JWT_ISSUER = "supplychain-guardian"
+JWT_AUDIENCE = "supplychain-guardian-api"
 
 
 class AuthContext(BaseModel):
@@ -24,12 +27,17 @@ class AuthContext(BaseModel):
 
 
 def create_access_token(ctx: AuthContext) -> str:
-    exp = datetime.now(timezone.utc) + timedelta(minutes=settings.effective_jwt_expire_minutes)
+    now = datetime.now(timezone.utc)
+    exp = now + timedelta(minutes=settings.effective_jwt_expire_minutes)
     payload = {
         "sub": ctx.user_id,
         "factory_id": ctx.factory_id,
         "role": ctx.role,
         "buyer_scope_id": ctx.buyer_scope_id,
+        "iss": JWT_ISSUER,
+        "aud": JWT_AUDIENCE,
+        "iat": now,
+        "jti": uuid.uuid4().hex,
         "exp": exp,
     }
     return jwt.encode(payload, settings.jwt_secret, algorithm=settings.jwt_algorithm)
@@ -48,6 +56,9 @@ def get_current_user(
             creds.credentials,
             settings.jwt_secret,
             algorithms=[settings.jwt_algorithm],
+            issuer=JWT_ISSUER,
+            audience=JWT_AUDIENCE,
+            options={"require": ["exp", "iat", "sub"]},
         )
         role = payload.get("role")
         if role not in VALID_ROLES:
@@ -105,4 +116,14 @@ class BuyingHouseSwitchOut(BaseModel):
     co2e_avoided_tonnes: float
     verdict: str
     directive: str
+    privacy_masked: bool = True
+
+
+class BuyingHouseSupplierOut(BaseModel):
+    id: str
+    name: str
+    location: str
+    specialty: str
+    buyer_approved: bool
+    risk_level: str
     privacy_masked: bool = True

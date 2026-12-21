@@ -44,7 +44,7 @@ def optimize_switch_milp(
     if res.success and res.x is not None:
         do_switch = bool(round(res.x[0]) == 1)
         alloc_kg = int(round(res.x[1])) if do_switch else 0
-        opt_cost = (mill_premium_usd + ud_fee_usd) if do_switch else air_freight_usd
+        opt_cost = max(0.0, (mill_premium_usd + ud_fee_usd) - 3.20 * alloc_kg) if do_switch else air_freight_usd
         return {
             "solver": "scipy.optimize.milp",
             "recommend_switch": do_switch,

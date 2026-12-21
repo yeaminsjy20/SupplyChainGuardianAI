@@ -326,7 +326,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700"
               >
                 <RotateCcw className="w-3.5 h-3.5 text-slate-600" aria-hidden="true" />
-                <span className="hidden sm:inline">Reset</span>
+                <span className="hidden sm:inline">{t.resetShort}</span>
               </button>
 
               {/* Live API / Offline Replay badge */}
@@ -334,7 +334,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
                 variant={state.apiMode === 'live' ? 'teal' : 'amber'}
                 icon={<ShieldAlert className="w-3.5 h-3.5" aria-hidden="true" />}
               >
-                {state.apiMode === 'live' ? 'Live FastAPI Connected' : t.simBadge}
+                {state.apiMode === 'live' ? t.liveBadge : t.simBadge}
               </Badge>
 
               {/* Language Toggle */}
@@ -440,7 +440,7 @@ export const AppShell: React.FC<{ children: React.ReactNode }> = ({ children }) 
         {/* Required Footer */}
         <footer className="border-t border-slate-200 bg-white px-4 sm:px-6 py-3 text-xs text-slate-500 flex flex-col sm:flex-row items-center justify-between gap-2">
           <span>{t.footerDisclaimer}</span>
-          <span>Aethermind 2026 (BUCC) · Track 2.5 Round 2 Demo</span>
+          <span>{t.footerRight}</span>
         </footer>
       </div>
 

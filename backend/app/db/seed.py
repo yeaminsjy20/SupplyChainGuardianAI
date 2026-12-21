@@ -41,8 +41,10 @@ def seed_database(db: Session | None = None) -> None:
         _seed_impl(s)
 
 
-def reset_demo_database() -> None:
-    """Clear all seeded/session tables and reseed cleanly from scenario.json (DEMO_MODE only)."""
+def reset_demo_database(factory_id: str | None = None) -> None:
+    """Clear seeded/session tables and reseed cleanly from scenario.json (DEMO_MODE only).
+    If factory_id is provided, only rows belonging to that factory are reset.
+    """
     init_db()
     with scoped_session() as db:
         for model in (
@@ -55,14 +57,24 @@ def reset_demo_database() -> None:
             BomItem,
             PurchaseOrder,
             Supplier,
-            Factory,
         ):
-            db.query(model).execution_options(bypass_tenant_scope=True).delete()
+            q = db.query(model).execution_options(bypass_tenant_scope=True)
+            if factory_id is not None:
+                q = q.filter(model.factory_id == factory_id)
+            q.delete(synchronize_session=False)
+        if factory_id is None:
+            db.query(Factory).execution_options(bypass_tenant_scope=True).delete(synchronize_session=False)
+        else:
+            db.query(Factory).filter(Factory.id == factory_id).delete(synchronize_session=False)
         db.commit()
-        _seed_impl(db)
+        _seed_impl(db, target_factory_id=factory_id)
 
 
-def _seed_impl(db: Session) -> None:
+def _seed_impl(db: Session, target_factory_id: str | None = None) -> None:
+    if target_factory_id is None and db.query(Factory).filter(Factory.id == DEMO_FID).first():
+        return
+    if target_factory_id is not None and target_factory_id != DEMO_FID:
+        return
     if db.query(Factory).filter(Factory.id == DEMO_FID).first():
         return
 
@@ -70,10 +82,14 @@ def _seed_impl(db: Session) -> None:
     fac = SCENARIO["factory"]
     comp = SCENARIO["competitor_factory"]
 
-    db.add_all([
+    factories_to_add = [
         Factory(id=DEMO_FID, name=fac["name"], epz_zone=fac["epz_zone"], bgmea_reg_no=fac["bgmea_reg_no"]),
-        Factory(id=OTHER_FID, name=comp["name"], epz_zone="Narayanganj", bgmea_reg_no="BGMEA-9104"),
-    ])
+    ]
+    if target_factory_id is None and not db.query(Factory).filter(Factory.id == OTHER_FID).first():
+        factories_to_add.append(
+            Factory(id=OTHER_FID, name=comp["name"], epz_zone="Narayanganj", bgmea_reg_no="BGMEA-9104")
+        )
+    db.add_all(factories_to_add)
 
     db.add_all([
         Supplier(
@@ -137,15 +153,18 @@ def _seed_impl(db: Session) -> None:
             air_freight_risk_usd=12500.0, unit_price_usd=7.10, cm_cost_usd=1.65,
             notes="#5 Nylon zipper lot pending customs release.",
         ),
-        PurchaseOrder(
-            id="po-999-other", factory_id=OTHER_FID, po_number=comp["secret_po_number"], buyer_code="Buyer-EU-07",
-            supplier_name="Mill A (Narayanganj Spinners)", style="Secret Competitor Factory Order",
-            qty=5000, etd="2026-12-20", days_to_cutoff=16, vessel_name="MV Meghna Star V.03",
-            bom_readiness_pct=95, status="Ready to Ship", risk="healthy",
-            air_freight_risk_usd=0.0, unit_price_usd=9.99, cm_cost_usd=2.50,
-            notes="Must NEVER be visible to Gazipur Knit Ltd.",
-        ),
     ])
+    if target_factory_id is None and not db.query(PurchaseOrder).filter(PurchaseOrder.id == "po-999-other").first():
+        db.add(
+            PurchaseOrder(
+                id="po-999-other", factory_id=OTHER_FID, po_number=comp["secret_po_number"], buyer_code="Buyer-EU-07",
+                supplier_name="Mill A (Narayanganj Spinners)", style="Secret Competitor Factory Order",
+                qty=5000, etd="2026-12-20", days_to_cutoff=16, vessel_name="MV Meghna Star V.03",
+                bom_readiness_pct=95, status="Ready to Ship", risk="healthy",
+                air_freight_risk_usd=0.0, unit_price_usd=9.99, cm_cost_usd=2.50,
+                notes="Must NEVER be visible to Gazipur Knit Ltd.",
+            )
+        )
 
     db.add_all([
         BomItem(
@@ -173,6 +192,38 @@ def _seed_impl(db: Session) -> None:
             material="Combed Cotton Yarn (30s)", spec="210 GSM Pique · compatible 30s lot",
             unit="kg", is_yarn=True, po_qty=8500, grams_per_unit=210, wastage_pct=10.0,
             on_hand=1500, allocated=200, unit_price_usd=3.25, cm_impact_usd=0.45,
+        ),
+    ])
+
+    # Opening-balance ledger events so on_hand == sum(posted deltas) from day one
+    db.add_all([
+        StockLedgerEvent(
+            id="ev-open-bom-yarn", factory_id=DEMO_FID, challan_id=None, bom_item_id="bom-yarn",
+            po_number="PO #409", event_type="opening_balance", delta_qty=float(po409["on_hand_kg"]),
+            unit="kg", total_usd=0.0, actor_user_id="system", actor_role="System",
+            reason_code="OPENING_BALANCE", note="Initial seeded warehouse balance",
+            before_qty=0.0, after_qty=float(po409["on_hand_kg"]), status="posted",
+        ),
+        StockLedgerEvent(
+            id="ev-open-bom-zipper", factory_id=DEMO_FID, challan_id=None, bom_item_id="bom-zipper",
+            po_number="PO #409", event_type="opening_balance", delta_qty=11500.0,
+            unit="pcs", total_usd=0.0, actor_user_id="system", actor_role="System",
+            reason_code="OPENING_BALANCE", note="Initial seeded warehouse balance",
+            before_qty=0.0, after_qty=11500.0, status="posted",
+        ),
+        StockLedgerEvent(
+            id="ev-open-bom-button", factory_id=DEMO_FID, challan_id=None, bom_item_id="bom-button",
+            po_number="PO #409", event_type="opening_balance", delta_qty=12000.0,
+            unit="pcs", total_usd=0.0, actor_user_id="system", actor_role="System",
+            reason_code="OPENING_BALANCE", note="Initial seeded warehouse balance",
+            before_qty=0.0, after_qty=12000.0, status="posted",
+        ),
+        StockLedgerEvent(
+            id="ev-open-bom-412-yarn", factory_id=DEMO_FID, challan_id=None, bom_item_id="bom-412-yarn",
+            po_number="PO #412", event_type="opening_balance", delta_qty=1500.0,
+            unit="kg", total_usd=0.0, actor_user_id="system", actor_role="System",
+            reason_code="OPENING_BALANCE", note="Initial seeded warehouse balance",
+            before_qty=0.0, after_qty=1500.0, status="posted",
         ),
     ])
 
@@ -229,14 +280,15 @@ def _seed_impl(db: Session) -> None:
                 promised_on=promised, delivered_on=delivered,
             )
         )
-    deliveries.append(
-        SupplierDelivery(
-            id="del-other-1", factory_id=OTHER_FID, supplier_id="supplier-b-2",
-            global_supplier_key="sup-b-gazipur", lead_time_variance=3.5,
-            recent_lateness_6=0.5, po_load_ratio=0.8, monsoon_peak=1, is_late=1, delay_days=4,
-            promised_on="2026-11-12", delivered_on="2026-11-16",
+    if target_factory_id is None:
+        deliveries.append(
+            SupplierDelivery(
+                id="del-other-1", factory_id=OTHER_FID, supplier_id="supplier-b-2",
+                global_supplier_key="sup-b-gazipur", lead_time_variance=3.5,
+                recent_lateness_6=0.5, po_load_ratio=0.8, monsoon_peak=1, is_late=1, delay_days=4,
+                promised_on="2026-11-12", delivered_on="2026-11-16",
+            )
         )
-    )
     db.add_all(deliveries)
 
     db.add_all([
@@ -247,7 +299,7 @@ def _seed_impl(db: Session) -> None:
             subject="Mill Substitution Waiver Request — PO #409 (10,000 T-shirts, 180 GSM)",
             body="Gazipur Knit Ltd. requests formal mill-waiver confirmation under §4.1 to source 1,400 kg 30s combed cotton yarn from pre-approved Mill C (Savar EPZ).",
             financial_summary="Protects $28,000 air-freight exposure; zero unit price change to buyer.",
-            requires_price_masking=False, requires_md_approval=False,
+            requires_price_masking=False, requires_md_approval=True, created_by="demo-merchandiser",
         ),
         ApprovalDraftRecord(
             id="apr-ud", factory_id=DEMO_FID, title="BGMEA UD Amendment Filing",
@@ -256,7 +308,7 @@ def _seed_impl(db: Session) -> None:
             subject="UD Amendment — LC-BD-EU07-8841 Yarn Allocation Transfer (Mill C)",
             body="Reallocate 1,500 kg 30s Combed Cotton Yarn from Supplier B to Mill C (Savar EPZ). Statutory Fee: $350.",
             financial_summary="UD amendment fee: $350 · Processing window: 2 days.",
-            requires_price_masking=True, requires_md_approval=True,
+            requires_price_masking=True, requires_md_approval=True, created_by="demo-merchandiser",
         ),
         ApprovalDraftRecord(
             id="apr-po", factory_id=DEMO_FID, title="Mill C Purchase Order #409-R",
@@ -265,7 +317,7 @@ def _seed_impl(db: Session) -> None:
             subject="Urgent Yarn PO #409-R — 1,500 kg 30s Combed Cotton (MOQ Lot)",
             body="Mill C (Savar EPZ) 1,500 kg 30s Combed Cotton Yarn. Mill Premium: +$1,850. Net factory savings: $25,800.",
             financial_summary="Mill C premium +$1,850 + UD $350 vs $28,000 air freight = $25,800 net savings.",
-            requires_price_masking=True, requires_md_approval=True,
+            requires_price_masking=True, requires_md_approval=True, created_by="demo-merchandiser",
         ),
     ])
 

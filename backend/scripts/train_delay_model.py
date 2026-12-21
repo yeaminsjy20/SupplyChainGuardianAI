@@ -156,7 +156,8 @@ def train_and_save() -> dict:
         "total_rows": int(len(X)),
         "train_rows": int(len(X_tr)),
         "holdout_rows": int(len(X_val)),
-        "sufficient": len(X) >= 200,
+        "sufficient": False,
+        "synthetic_demo_cohort": True,
         "sufficiency_note": (
             f"Calibrated {len(X)}-row synthetic Bangladesh RMG cohort (walk-forward chronological holdout; replace with factory ERP logs at pilot onboarding)."
         ),

@@ -4,7 +4,10 @@ export type UserRole = 'Merchandiser' | 'Factory MD' | 'Buying House';
 export interface TranslationDict {
   appName: string;
   simBadge: string;
+  liveBadge: string;
+  resetShort: string;
   footerDisclaimer: string;
+  footerRight: string;
   factoryLabel: string;
   searchPlaceholder: string;
   notificationsTitle: string;
@@ -69,7 +72,10 @@ export const i18n: Record<Language, TranslationDict> = {
   en: {
     appName: 'SupplyChain Guardian AI',
     simBadge: 'Simulated demo data',
+    liveBadge: 'Live FastAPI Connected',
+    resetShort: 'Reset',
     footerDisclaimer: 'All figures are illustrative. Demo data is simulated.',
+    footerRight: 'Aethermind 2026 (BUCC) · Track 2.5 Demo',
     factoryLabel: 'Gazipur Knit Ltd. (demo)',
     searchPlaceholder: 'Search PO #, buyer code, or mill...',
     notificationsTitle: 'Alerts',
@@ -136,7 +142,10 @@ export const i18n: Record<Language, TranslationDict> = {
   bn: {
     appName: 'সাপ্লাইচেইন গার্ডিয়ান এআই',
     simBadge: 'সিমুলেটেড ডেমো ডেটা',
+    liveBadge: 'লাইভ এপিআই সংযুক্ত',
+    resetShort: 'রিসেট',
     footerDisclaimer: 'সব পরিসংখ্যান দৃষ্টান্তমূলক। ডেমো ডেটা সিমুলেটেড।',
+    footerRight: 'অ্যাথারমাইন্ড ২০২৬ (বিইউসিসি) · ট্র্যাক ২.৫ ডেমো',
     factoryLabel: 'গাজীপুর নিট লিমিটেড (ডেমো)',
     searchPlaceholder: 'পিও #, বায়ার কোড বা মিল খুঁজুন...',
     notificationsTitle: 'সতর্কতা',

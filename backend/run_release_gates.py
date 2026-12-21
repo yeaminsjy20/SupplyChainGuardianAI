@@ -93,16 +93,17 @@ def main() -> int:
     g6 = (ok_c.status_code == 200) and (ok_c.json()["new_deficit_kg"] == 200) and (rep_c.status_code == 409)
     results.append(("Gate 6: Closed-Loop Ledger Sync & Replay Block", g6, f"deficit=200kg, replay=HTTP {rep_c.status_code}"))
 
-    # Gate 7: Zero Cross-Buyer IDOR + MD-Only Spend Approval Lock
+    # Gate 7: Zero Cross-Buyer IDOR + MD-Only Spend Approval Lock (all 3 drafts)
     cross_buyer = [p for p in pos if p["buyer_code"] != "Buyer-EU-07" or p["po_number"] == "PO #999"]
-    mr_block = client.post("/api/v1/approvals/apr-po/decide", json={"status": "Approved"}, headers=mr).status_code == 403
-    md_ok = client.post("/api/v1/approvals/apr-po/decide", json={"status": "Approved"}, headers=md).status_code == 200
+    mr_block = client.post("/api/v1/approvals/apr-po/decide", json={"status": "Approved", "version": 1}, headers=mr).status_code == 403
+    md_ok = client.post("/api/v1/approvals/apr-po/decide", json={"status": "Approved", "version": 1}, headers=md).status_code == 200
     g7 = (len(cross_buyer) == 0) and mr_block and md_ok
     results.append(("Gate 7: Zero Cross-Buyer IDOR & MD Spend Authority", g7, f"idor={len(cross_buyer)}, mr=403, md=200"))
 
     # --- B7 Expanded Gates (Gates 8-13) on a cleanly reseeded DB ---
     assert client.post("/api/v1/demo/reset").status_code == 401
-    assert client.post("/api/v1/demo/reset", headers=mr).status_code == 200
+    assert client.post("/api/v1/demo/reset", headers=mr).status_code == 403
+    assert client.post("/api/v1/demo/reset", headers=md).status_code == 200
 
     # Gate 8: Sample 2 (850 x 3.45, submitted 3180) rejected 422; expected 2932.50; left uncommitted
     s2 = client.post(
@@ -154,14 +155,14 @@ def main() -> int:
         json={"po_number": "PO #409", "deficit_kg": 200, "moq_kg": 1500, "ud_days": 8, "days_to_cutoff": 9},
         headers=mr,
     )
-    stale_app = client.post(f"/api/v1/approvals/{stale_draft_id}/decide", json={"status": "Approved"}, headers=md)
+    stale_app = client.post(f"/api/v1/approvals/{stale_draft_id}/decide", json={"status": "Approved", "version": 1}, headers=md)
     g11 = (ud8_save.status_code == 422) and (stale_app.status_code == 409) and (stale_app.json()["detail"]["code"] == "stale_inventory")
     results.append(("Gate 11: UD 8 Blocked & Stale Decision 409 Gate", g11, f"ud8=HTTP {ud8_save.status_code}, stale=HTTP {stale_app.status_code}"))
 
     # Gate 12: MD approval locks edited draft; PDF contains edited subject, 11.025 CO2e, and full 64-char hash
     edited_subj = "Gate 12 Verified Waiver — Mill C Switch"
     client.patch("/api/v1/approvals/apr-po", json={"subject": edited_subj, "version": 1}, headers=md)
-    app12 = client.post("/api/v1/approvals/apr-po/decide", json={"status": "Approved"}, headers=md).json()
+    app12 = client.post("/api/v1/approvals/apr-po/decide", json={"status": "Approved", "version": 2}, headers=md).json()
     pdf12 = client.get("/api/v1/approvals/apr-po/pdf", headers=md)
     import pymupdf
     pdf_txt = "\n".join(p.get_text() for p in pymupdf.open(stream=pdf12.content, filetype="pdf"))
@@ -186,9 +187,72 @@ def main() -> int:
     )
     results.append(("Gate 13: Saved XGBoost Artifact & Copilot §7.2 Gate", g13, f"model=saved, D={d_row['verdict']}, cop={cop13['rag']['clause_id'][:4]}"))
 
+    # --- Round 3 Gates (Gates 14-19) on a cleanly reseeded DB ---
+    assert client.post("/api/v1/demo/reset", headers=md).status_code == 200
+
+    # Gate 14: Ledger reconciliation (on_hand == sum(posted deltas))
+    rec14 = client.get("/api/v1/bom/PO%20%23409/reconcile", headers=mr).json()
+    results.append(("Gate 14: Ledger Reconciliation (Zero Drift)", rec14["ok"] is True, f"ok={rec14['ok']}"))
+
+    # Gate 15: Manual adjustment maker-checker policy (<=110 kg auto-posts, +500 kg queues for MD)
+    a_small = client.post(
+        "/api/v1/bom/PO%20%23409/items/bom-yarn/adjust",
+        json={"mode": "delta", "qty": 100, "reason_code": "PHYSICAL_COUNT", "note": "Night shift recount in Store A", "expected_inventory_rev": 0},
+        headers={**mr, "Idempotency-Key": "gate15-small"},
+    )
+    a_large = client.post(
+        "/api/v1/bom/PO%20%23409/items/bom-yarn/adjust",
+        json={"mode": "delta", "qty": 500, "reason_code": "PHYSICAL_COUNT", "note": "Large variance awaiting MD check", "expected_inventory_rev": 1},
+        headers={**mr, "Idempotency-Key": "gate15-large"},
+    )
+    g15 = (
+        a_small.status_code == 200
+        and a_small.json()["status"] == "posted"
+        and a_large.status_code == 200
+        and a_large.json()["status"] == "pending_approval"
+    )
+    results.append(("Gate 15: Adjustment Maker-Checker Authority Policy", g15, f"small={a_small.json().get('status')}, large={a_large.json().get('status')}"))
+
+    # Gate 16: ALL 3 approval drafts including waiver require MD approval (S-1)
+    waiver_mr = client.post("/api/v1/approvals/apr-waiver/decide", json={"status": "Approved", "version": 1}, headers=mr)
+    ud_mr = client.post("/api/v1/approvals/apr-ud/decide", json={"status": "Approved", "version": 1}, headers=mr)
+    po_mr = client.post("/api/v1/approvals/apr-po/decide", json={"status": "Approved", "version": 1}, headers=mr)
+    g16 = waiver_mr.status_code == 403 and ud_mr.status_code == 403 and po_mr.status_code == 403
+    results.append(("Gate 16: All 3 Drafts Require MD Approval (S-1)", g16, f"waiver={waiver_mr.status_code}, ud={ud_mr.status_code}, po={po_mr.status_code}"))
+
+    # Gate 17: Non-finite float rejection (S-5)
+    inf_po = client.post(
+        "/api/v1/pos",
+        content='{"po_number":"PO #INF","buyer_code":"Buyer-EU-07","supplier_name":"Mill A","style":"Test","qty":100,"air_freight_risk_usd":Infinity}',
+        headers={**mr, "Content-Type": "application/json"},
+    )
+    g17 = inf_po.status_code == 422
+    results.append(("Gate 17: Non-Finite Infinity/NaN Rejection (S-5)", g17, f"HTTP {inf_po.status_code}"))
+
+    # Gate 18: Audit chain verification (S-14)
+    av18 = client.get("/api/v1/audit/verify", headers=md).json()
+    results.append(("Gate 18: SHA-256 Audit Chain Verification (S-14)", av18["ok"] is True, f"checked={av18['checked']}, ok={av18['ok']}"))
+
+    # Gate 19: Buying House dashboard + supplier scoping (S-4)
+    client.post(
+        "/api/v1/pos",
+        json={"po_number": "PO #777", "buyer_code": "Buyer-UK-03", "supplier_name": "Dyeing House D", "style": "Other Buyer Tee", "qty": 20000, "on_hand_kg": 0},
+        headers=mr,
+    )
+    dash_mr = client.get("/api/v1/dashboard", headers=mr).json()
+    dash_bh = client.get("/api/v1/dashboard", headers=bh).json()
+    sup_bh = client.get("/api/v1/suppliers", headers=bh).json()
+    sup_leak = any("moq_kg" in s or "on_time_pct" in s or "risk_score" in s for s in sup_bh["suppliers"])
+    g19 = (
+        dash_bh["total_portfolio_yarn_deficit_kg"] < dash_mr["total_portfolio_yarn_deficit_kg"]
+        and sup_bh.get("privacy_masked") is True
+        and not sup_leak
+    )
+    results.append(("Gate 19: Buyer Scoping (Dashboard + Suppliers, S-4)", g19, f"bh={dash_bh['total_portfolio_yarn_deficit_kg']}<mr={dash_mr['total_portfolio_yarn_deficit_kg']}, sup_leak={sup_leak}"))
+
     all_pass = all(ok for _, ok, _ in results)
     print("=" * 80)
-    print("SUPPLYCHAIN GUARDIAN AI — 13-GATE RELEASE & SAFETY VERIFICATION (B0–B7)")
+    print("SUPPLYCHAIN GUARDIAN AI — 19-GATE RELEASE & SAFETY VERIFICATION")
     print("=" * 80)
     for name, ok, detail in results:
         tag = "PASS" if ok else "FAIL"

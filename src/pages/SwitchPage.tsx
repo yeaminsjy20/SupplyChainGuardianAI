@@ -1,5 +1,5 @@
-import React from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertOctagon,
   AlertTriangle,
@@ -24,8 +24,20 @@ import { generateDecisionDrafts, reallocateMoq, saveSwitchDecision } from '../ap
 
 export const SwitchPage: React.FC = () => {
   const { state, dispatch, t, isBuyingHouse, pushToast, refreshLive } = useApp();
+  const bn = state.language === 'bn';
+  const tr = (en: string, bnText: string) => (bn ? bnText : en);
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const inp = state.switchInputs;
+
+  const poParam = searchParams.get('po');
+  const activePoNumber = poParam || state.selectedPoNumber || 'PO #409';
+
+  useEffect(() => {
+    if (poParam && poParam !== state.selectedPoNumber) {
+      dispatch({ type: 'SET_SELECTED_PO', payload: poParam });
+    }
+  }, [poParam, state.selectedPoNumber, dispatch]);
 
   const effectiveAirFreight = inp.partialAirFreight
     ? Math.round(inp.airFreightUsd * 0.5)
@@ -62,7 +74,7 @@ export const SwitchPage: React.FC = () => {
     if (state.apiMode === 'live') {
       void (async () => {
         const saved = await saveSwitchDecision({
-          po_number: 'PO #409',
+          po_number: activePoNumber,
           deficit_kg: inp.deficitKg,
           moq_kg: inp.moqKg,
           ud_days: inp.udDays,
@@ -135,9 +147,22 @@ export const SwitchPage: React.FC = () => {
             <Badge variant={feas.missesCutoff ? 'red' : 'green'}>
               Confidence: {feas.confidencePct}%
             </Badge>
-            <Badge variant="neutral" className="bg-white/90 text-slate-800 border-slate-300">
-              PO #409 · Buyer-EU-07
-            </Badge>
+            <select
+              aria-label="Select PO for Switch Simulator"
+              value={activePoNumber}
+              onChange={(e) => {
+                const val = e.target.value;
+                dispatch({ type: 'SET_SELECTED_PO', payload: val });
+                setSearchParams({ po: val });
+              }}
+              className="px-2.5 py-0.5 text-xs font-semibold rounded-full bg-white/90 text-slate-800 border border-slate-300"
+            >
+              {state.pos.map((p) => (
+                <option key={p.poNumber} value={p.poNumber}>
+                  {p.poNumber} · {p.buyerCode}
+                </option>
+              ))}
+            </select>
           </div>
 
           <h2 className="text-xl sm:text-2xl font-bold">
@@ -283,8 +308,8 @@ export const SwitchPage: React.FC = () => {
               className="shrink-0"
             >
               {state.moqAllocatedToPo412
-                ? 'Allocated to PO #412'
-                : `Allocate ${feas.deadstockKg} kg to PO #412`}
+                ? tr('Allocated to PO #412', 'পিও #৪১২-এ বরাদ্দকৃত')
+                : tr(`Allocate ${feas.deadstockKg} kg to PO #412`, `পিও #৪১২-এ ${feas.deadstockKg} কেজি বরাদ্দ করুন`)}
             </Button>
           )}
         </div>
@@ -300,17 +325,19 @@ export const SwitchPage: React.FC = () => {
                 <Plane className="w-5 h-5" />
               </div>
               <div>
-                <h3 className="text-base font-bold text-slate-900">Option A: Wait + Air Freight</h3>
-                <p className="text-xs text-slate-500">Stay with Supplier B (+5d projected slip)</p>
+                <h3 className="text-base font-bold text-slate-900">{tr('Option A: Wait + Air Freight', 'বিকল্প ক: অপেক্ষা + এয়ার ফ্রেইট')}</h3>
+                <p className="text-xs text-slate-500">{tr('Stay with Supplier B (+5d projected slip)', 'সাপ্লায়ার বি-তে থাকুন (+৫ দিন সম্ভাব্য বিলম্ব)')}</p>
               </div>
             </div>
-            <Badge variant="red">High Cost & Carbon</Badge>
+            <Badge variant="red">{tr('High Cost & Carbon', 'বেশি খরচ ও কার্বন')}</Badge>
           </div>
 
           <div className="space-y-3 text-sm">
             <div className="flex items-center justify-between py-2 border-b border-slate-100">
               <span className="text-slate-600">
-                {inp.partialAirFreight ? 'Partial Air-Freight Cost (50%)' : 'Air-Freight Total'}
+                {inp.partialAirFreight
+                  ? tr('Partial Air-Freight Cost (50%)', 'আংশিক এয়ার-ফ্রেইট খরচ (৫০%)')
+                  : tr('Air-Freight Total', 'মোট এয়ার-ফ্রেইট খরচ')}
               </span>
               <span className="font-bold text-red-600 tabular-nums">
                 <PrivacyValue
@@ -321,12 +348,12 @@ export const SwitchPage: React.FC = () => {
               </span>
             </div>
             <div className="flex items-center justify-between py-2 border-b border-slate-100">
-              <span className="text-slate-600">§7.2 Penalty Risk (if air skipped)</span>
-              <span className="font-semibold text-slate-900">2% / day after 48h grace</span>
+              <span className="text-slate-600">{tr('§7.2 Penalty Risk (if air skipped)', '§৭.২ জরিমানার ঝুঁকি (এয়ার বাদ দিলে)')}</span>
+              <span className="font-semibold text-slate-900">{tr('2% / day after 48h grace', '৪৮ ঘণ্টা পর প্রতিদিন ২%')}</span>
             </div>
             <div className="flex items-center justify-between py-2">
-              <span className="text-slate-600">Transport Carbon Footprint</span>
-              <span className="font-semibold text-red-700">High (602 g CO₂e/t·km)</span>
+              <span className="text-slate-600">{tr('Transport Carbon Footprint', 'পরিবহন কার্বন ফুটপ্রিন্ট')}</span>
+              <span className="font-semibold text-red-700">{tr('High (602 g CO₂e/t·km)', 'উচ্চ (৬০২ g CO₂e/t·km)')}</span>
             </div>
           </div>
         </Card>
@@ -340,19 +367,19 @@ export const SwitchPage: React.FC = () => {
               </div>
               <div>
                 <h3 className="text-base font-bold text-slate-900">
-                  Option B: Switch to Buyer-Approved Mill C
+                  {tr('Option B: Switch to Buyer-Approved Mill C', 'বিকল্প খ: বায়ার-অনুমোদিত মিল সি-তে সুইচ')}
                 </h3>
-                <p className="text-xs text-slate-500">Savar EPZ reserve lot · Ocean cut-off met</p>
+                <p className="text-xs text-slate-500">{tr('Savar EPZ reserve lot · Ocean cut-off met', 'সাভার ইপিজেড রিজার্ভ লট · সমুদ্র কাট-অফ রক্ষিত')}</p>
               </div>
             </div>
             <Badge variant={feas.missesCutoff ? 'red' : 'green'}>
-              {feas.missesCutoff ? 'Cut-off Missed' : 'On-Time Ocean'}
+              {feas.missesCutoff ? tr('Cut-off Missed', 'কাট-অফ মিস') : tr('On-Time Ocean', 'সময়মতো সমুদ্রপথ')}
             </Badge>
           </div>
 
           <div className="space-y-3 text-sm">
             <div className="flex items-center justify-between py-2 border-b border-slate-100">
-              <span className="text-slate-600">Mill C Yarn Premium</span>
+              <span className="text-slate-600">{tr('Mill C Yarn Premium', 'মিল সি সুতার প্রিমিয়াম')}</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 <PrivacyValue
                   hidden={isBuyingHouse}
@@ -362,7 +389,7 @@ export const SwitchPage: React.FC = () => {
               </span>
             </div>
             <div className="flex items-center justify-between py-2 border-b border-slate-100">
-              <span className="text-slate-600">BGMEA UD Amendment Fee</span>
+              <span className="text-slate-600">{tr('BGMEA UD Amendment Fee', 'বিজিএমইএ ইউডি সংশোধন ফি')}</span>
               <span className="font-semibold text-slate-900 tabular-nums">
                 <PrivacyValue
                   hidden={isBuyingHouse}
@@ -372,7 +399,7 @@ export const SwitchPage: React.FC = () => {
               </span>
             </div>
             <div className="flex items-center justify-between py-2">
-              <span className="text-slate-700 font-semibold">Net Savings vs Air Freight</span>
+              <span className="text-slate-700 font-semibold">{tr('Net Savings vs Air Freight', 'এয়ার ফ্রেইটের তুলনায় নিট সাশ্রয়')}</span>
               <span className="text-lg font-bold text-teal-700 tabular-nums">
                 <PrivacyValue
                   hidden={isBuyingHouse}
@@ -390,10 +417,16 @@ export const SwitchPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
           <div>
             <h3 className="text-sm font-bold text-slate-900">
-              Interactive Switch Parameters (Live Feasibility &amp; Cost Simulator)
+              {tr(
+                'Interactive Switch Parameters (Live Feasibility & Cost Simulator)',
+                'ইন্টারেক্টিভ সুইচ প্যারামিটার (লাইভ সম্ভাব্যতা ও খরচ সিমুলেটর)',
+              )}
             </h3>
             <p className="text-xs text-slate-500">
-              Adjust any parameter to test UD cut-off gates, MOQ deadstock warnings, and net savings
+              {tr(
+                'Adjust any parameter to test UD cut-off gates, MOQ deadstock warnings, and net savings',
+                'ইউডি কাট-অফ গেট, এমওকিউ সতর্কতা ও নিট সাশ্রয় পরীক্ষা করতে মান পরিবর্তন করুন',
+              )}
             </p>
           </div>
           <label className="inline-flex items-center gap-2 text-xs font-semibold text-slate-700 cursor-pointer bg-slate-100 px-3 py-1.5 rounded-lg border border-slate-200">
@@ -403,7 +436,7 @@ export const SwitchPage: React.FC = () => {
               onChange={(e) => updateInput({ partialAirFreight: e.target.checked })}
               className="accent-teal-600 rounded"
             />
-            <span>Partial Air-Freight Mode (50% split)</span>
+            <span>{tr('Partial Air-Freight Mode (50% split)', 'আংশিক এয়ার-ফ্রেইট মোড (৫০% ভাগ)')}</span>
           </label>
         </div>
 
@@ -419,7 +452,7 @@ export const SwitchPage: React.FC = () => {
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <div>
             <label htmlFor="inp-deficit" className="block text-xs font-semibold text-slate-700 mb-1">
-              Yarn Deficit (kg)
+              {tr('Yarn Deficit (kg)', 'সুতার ঘাটতি (কেজি)')}
             </label>
             <input
               id="inp-deficit"
@@ -434,7 +467,7 @@ export const SwitchPage: React.FC = () => {
 
           <div>
             <label htmlFor="inp-moq" className="block text-xs font-semibold text-slate-700 mb-1">
-              Mill C MOQ (kg)
+              {tr('Mill C MOQ (kg)', 'মিল সি এমওকিউ (কেজি)')}
             </label>
             <input
               id="inp-moq"

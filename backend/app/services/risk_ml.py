@@ -1,3 +1,4 @@
+from datetime import date
 import json
 import os
 import numpy as np
@@ -7,7 +8,20 @@ from xgboost import XGBClassifier
 
 from app.config import settings
 from app.core.contract import CANONICAL_VERDICT_DIRECTIVE_MAP, Verdict
-from app.db.models import Supplier, SupplierDelivery
+from app.db.models import PurchaseOrder, Supplier, SupplierDelivery
+
+MONSOON_PEAK_MONTHS = {6, 7, 8, 9, 11, 12}
+
+
+def is_monsoon_or_peak(etd_str: str | None) -> float:
+    """Compute monsoon / peak export season flag from the target PO's ETD month."""
+    if etd_str:
+        try:
+            dt = date.fromisoformat(etd_str[:10])
+            return 1.0 if dt.month in MONSOON_PEAK_MONTHS else 0.0
+        except ValueError:
+            pass
+    return 1.0 if date.today().month in MONSOON_PEAK_MONTHS else 0.0
 
 FEATURE_NAMES = [
     "Lead-time variance",
@@ -58,21 +72,30 @@ def load_delay_model() -> tuple[XGBClassifier | None, dict]:
     return None, metrics
 
 
-def score_suppliers_xgboost(db: Session, factory_id: str) -> dict:
+def score_suppliers_xgboost(db: Session, factory_id: str, po_etd: str | None = None) -> dict:
     """
     Scores suppliers using the pre-trained offline XGBoost artifact (`backend/models/delay_xgb.json`),
     enforcing the <60-day / <5-delivery deterministic cold-start fallback for new vendors.
+    Uses the target PO's ETD month for the monsoon/peak feature instead of averaging historical flags.
     Never calls `.fit()` at request time.
     """
     suppliers = db.query(Supplier).filter(Supplier.factory_id == factory_id).all()
     deliveries = db.query(SupplierDelivery).filter(SupplierDelivery.factory_id == factory_id).all()
+    open_pos = db.query(PurchaseOrder).filter(PurchaseOrder.factory_id == factory_id).all()
 
     model, metrics = load_delay_model()
     feature_importance = metrics.get("feature_importance", [])
+    data_source = str(metrics.get("data_source", "synthetic_demo_history"))
+    is_synthetic = data_source == "synthetic_demo_history"
+    default_season_flag = is_monsoon_or_peak(po_etd or (open_pos[0].etd if open_pos else None))
 
     scored = []
     for sup in suppliers:
         sup_dels = [d for d in deliveries if d.supplier_id == sup.id]
+        sup_pos = [p for p in open_pos if p.supplier_name == sup.name or sup.name.split(" (")[0] in p.supplier_name]
+        season_flag = is_monsoon_or_peak(po_etd) if po_etd else (
+            is_monsoon_or_peak(sup_pos[0].etd) if sup_pos else default_season_flag
+        )
         cold_start = sup.active_days < 60 or len(sup_dels) < 5
         if cold_start or model is None:
             risk_score = 0.52
@@ -83,7 +106,7 @@ def score_suppliers_xgboost(db: Session, factory_id: str) -> dict:
                     float(np.mean([d.lead_time_variance for d in sup_dels])),
                     float(np.mean([d.recent_lateness_6 for d in sup_dels])),
                     float(np.mean([d.po_load_ratio for d in sup_dels])),
-                    float(np.mean([d.monsoon_peak for d in sup_dels])),
+                    season_flag,
                 ]],
                 dtype=np.float32,
             )
@@ -115,9 +138,11 @@ def score_suppliers_xgboost(db: Session, factory_id: str) -> dict:
     return {
         "model_engine": "XGBoost (saved artifact) + <60d Cold-Start Guard" if model is not None else "Rule-Only Fallback",
         "model_artifact": "backend/models/delay_xgb.json" if model is not None else None,
-        "data_source": "synthetic_demo_history",
+        "data_source": data_source,
+        "synthetic_demo_cohort": is_synthetic,
         "metrics": {
-            "sufficient": bool(metrics.get("sufficient", False)),
+            "sufficient": False if is_synthetic else bool(metrics.get("sufficient", False)),
+            "synthetic_demo_cohort": is_synthetic,
             "total_rows": metrics.get("total_rows", len(deliveries)),
             "holdout_precision": metrics.get("holdout_precision"),
             "holdout_recall": metrics.get("holdout_recall"),

@@ -13,6 +13,7 @@ import { bomRequired, co2eAvoided, deficit, feasibility, formatCurrency, switchN
 import type { SupplierProfile } from '../data/suppliers';
 import { loadLiveSnapshot, type LiveSnapshot } from '../api/liveSync';
 import { demoSwitch } from '../api/client';
+import type { StockLedgerEventApi, StockReasonCode } from '../api/types';
 
 export const BUYING_HOUSE_BUYER_SCOPE = 'Buyer-EU-07';
 const UI_PREFS_KEY = 'scg_ui_prefs_v1';
@@ -57,8 +58,11 @@ interface AppState {
   mobileDrawerOpen: boolean;
   recommendedBannerDismissed: boolean;
   pos: PurchaseOrder[];
+  selectedPoNumber: string;
   bomByPo: Record<string, BomItem[]>;
   wastagePctByPo: Record<string, number>;
+  pendingStockAdjustments: StockLedgerEventApi[];
+  localStockLedger: StockLedgerEventApi[];
   moqAllocatedToPo412: boolean;
   switchInputs: SwitchInputs;
   approvals: ApprovalDraft[];
@@ -71,6 +75,7 @@ interface AppState {
   liveSuppliers: SupplierProfile[] | null;
   liveFeatureImportance: { feature: string; weightPct: number }[] | null;
   modelNote: string | null;
+  syntheticDemoCohort: boolean;
 }
 
 export const DEFAULT_SWITCH_INPUTS: SwitchInputs = {
@@ -110,10 +115,13 @@ function buildInitialState(prefs?: { language: Language; sidebarCollapsed: boole
     mobileDrawerOpen: false,
     recommendedBannerDismissed: false,
     pos: ACTIVE_POS.map((p) => ({ ...p })),
+    selectedPoNumber: 'PO #409',
     bomByPo: {
       'PO #409': PO409_BOM.map((item) => ({ ...item })),
     },
     wastagePctByPo: { 'PO #409': 10 },
+    pendingStockAdjustments: [],
+    localStockLedger: [],
     moqAllocatedToPo412: false,
     switchInputs: { ...DEFAULT_SWITCH_INPUTS },
     approvals: INITIAL_APPROVAL_DRAFTS.map((d) => ({ ...d })),
@@ -126,6 +134,7 @@ function buildInitialState(prefs?: { language: Language; sidebarCollapsed: boole
     liveSuppliers: null,
     liveFeatureImportance: null,
     modelNote: null,
+    syntheticDemoCohort: true,
   };
 }
 
@@ -137,7 +146,23 @@ type Action =
   | { type: 'TOGGLE_SIDEBAR' }
   | { type: 'SET_MOBILE_DRAWER'; payload: boolean }
   | { type: 'DISMISS_RECOMMENDED_BANNER' }
+  | { type: 'SET_SELECTED_PO'; payload: string }
   | { type: 'SET_WASTAGE_PCT'; payload: { poNumber: string; wastagePct: number } }
+  | {
+      type: 'ADJUST_STOCK_OFFLINE';
+      payload: {
+        poNumber: string;
+        itemId: string;
+        mode: 'delta' | 'set';
+        qty: number;
+        reasonCode: StockReasonCode;
+        note: string;
+      };
+    }
+  | {
+      type: 'DECIDE_STOCK_ADJUSTMENT_OFFLINE';
+      payload: { eventId: string; decision: 'approve' | 'reject' };
+    }
   | { type: 'UPDATE_SWITCH_INPUTS'; payload: Partial<SwitchInputs> }
   | { type: 'RESET_SWITCH_INPUTS' }
   | { type: 'GENERATE_APPROVALS_FROM_SWITCH' }
@@ -225,6 +250,184 @@ function appReducer(state: AppState, action: Action): AppState {
       return { ...state, mobileDrawerOpen: action.payload };
     case 'DISMISS_RECOMMENDED_BANNER':
       return { ...state, recommendedBannerDismissed: true };
+
+    case 'SET_SELECTED_PO':
+      return { ...state, selectedPoNumber: action.payload };
+
+    case 'ADJUST_STOCK_OFFLINE': {
+      const { poNumber, itemId, mode, qty, reasonCode, note } = action.payload;
+      const bom = state.bomByPo[poNumber] ?? (poNumber === 'PO #409' ? PO409_BOM : []);
+      const item = bom.find((b) => b.id === itemId);
+      if (!item) return state;
+      const before = item.onHand;
+      const delta = mode === 'delta' ? Math.round(qty) : Math.round(qty) - before;
+      const after = before + delta;
+      if (delta === 0 || after < item.allocated) return state;
+      const w = state.wastagePctByPo[poNumber] ?? item.defaultWastagePct;
+      const required =
+        item.isYarn && item.gramsPerUnit
+          ? bomRequired(item.poQty, item.gramsPerUnit, w)
+          : item.fixedRequired ?? Math.round(item.poQty * (1 + item.defaultWastagePct / 100));
+      const cap = Math.min(200, Math.ceil(0.05 * Math.max(1, required)));
+      const needsMd = state.role !== 'Factory MD' && !(delta > 0 && delta <= cap);
+      const stamp = nowStamp();
+      const ev: StockLedgerEventApi = {
+        id: makeId('ev'),
+        bom_item_id: item.id,
+        po_number: poNumber,
+        event_type: 'manual_adjustment',
+        delta_qty: delta,
+        unit: item.unit,
+        total_usd: 0,
+        actor_user_id: `demo-${state.role.toLowerCase().replace(' ', '-')}`,
+        actor_role: state.role,
+        reason_code: reasonCode,
+        note,
+        before_qty: before,
+        after_qty: after,
+        status: needsMd ? 'pending_approval' : 'posted',
+        created_at: stamp,
+      };
+      if (needsMd) {
+        return {
+          ...state,
+          pendingStockAdjustments: [ev, ...state.pendingStockAdjustments],
+          localStockLedger: [ev, ...state.localStockLedger],
+          bomByPo: {
+            ...state.bomByPo,
+            [poNumber]: bom.map((b) =>
+              b.id === itemId ? { ...b, pendingAdjustments: (b.pendingAdjustments ?? 0) + 1 } : b,
+            ),
+          },
+          auditLog: [
+            {
+              id: makeId('log'),
+              timestamp: stamp,
+              actorRole: state.role,
+              action: 'Stock Adjustment Queued',
+              target: `${poNumber} | ${item.material} | ${delta > 0 ? `+${delta}` : delta} ${item.unit} | ${reasonCode} | pending MD`,
+              entryHash: makeShortHash(`${stamp}|adj|${item.id}|${delta}`),
+            },
+            ...state.auditLog,
+          ],
+        };
+      }
+      const nextBom = bom.map((b) =>
+        b.id === itemId
+          ? { ...b, onHand: after, inventoryRev: (b.inventoryRev ?? 0) + 1 }
+          : b,
+      );
+      const { required: reqY, free: freeY, def: defY } = computePo409YarnDeficit(nextBom, w);
+      const readinessPct = Math.min(100, Math.round((freeY / Math.max(1, reqY)) * 100));
+      return {
+        ...state,
+        bomByPo: { ...state.bomByPo, [poNumber]: nextBom },
+        localStockLedger: [ev, ...state.localStockLedger],
+        switchInputs: poNumber === 'PO #409' && item.isYarn ? { ...state.switchInputs, deficitKg: defY } : state.switchInputs,
+        pos: item.isYarn
+          ? state.pos.map((po) =>
+              po.poNumber === poNumber
+                ? {
+                    ...po,
+                    bomReadinessPct: readinessPct,
+                    risk: defY === 0 ? 'healthy' : defY <= 400 ? 'warning' : 'critical',
+                    status: defY === 0 ? 'Ready to Ship' : defY <= 400 ? 'Cut-Off Watch' : 'At Risk',
+                  }
+                : po,
+            )
+          : state.pos,
+        auditLog: [
+          {
+            id: makeId('log'),
+            timestamp: stamp,
+            actorRole: state.role,
+            action: 'Stock Adjusted',
+            target: `${poNumber} | ${item.material} | ${delta > 0 ? `+${delta}` : delta} ${item.unit} | ${reasonCode} | ${before}->${after}`,
+            entryHash: makeShortHash(`${stamp}|adj|${item.id}|${delta}|posted`),
+          },
+          ...state.auditLog,
+        ],
+      };
+    }
+
+    case 'DECIDE_STOCK_ADJUSTMENT_OFFLINE': {
+      if (state.role !== 'Factory MD') return state;
+      const ev = state.pendingStockAdjustments.find((e) => e.id === action.payload.eventId);
+      if (!ev) return state;
+      const remaining = state.pendingStockAdjustments.filter((e) => e.id !== ev.id);
+      const bom = state.bomByPo[ev.po_number] ?? (ev.po_number === 'PO #409' ? PO409_BOM : []);
+      const stamp = nowStamp();
+      if (action.payload.decision === 'reject') {
+        return {
+          ...state,
+          pendingStockAdjustments: remaining,
+          bomByPo: {
+            ...state.bomByPo,
+            [ev.po_number]: bom.map((b) =>
+              b.id === ev.bom_item_id
+                ? { ...b, pendingAdjustments: Math.max(0, (b.pendingAdjustments ?? 1) - 1) }
+                : b,
+            ),
+          },
+          localStockLedger: state.localStockLedger.map((l) =>
+            l.id === ev.id ? { ...l, status: 'rejected' } : l,
+          ),
+          auditLog: [
+            {
+              id: makeId('log'),
+              timestamp: stamp,
+              actorRole: state.role,
+              action: 'Stock Adjustment Rejected',
+              target: `${ev.po_number} | ${ev.delta_qty > 0 ? `+${ev.delta_qty}` : ev.delta_qty} ${ev.unit}`,
+              entryHash: makeShortHash(`${stamp}|rej|${ev.id}`),
+            },
+            ...state.auditLog,
+          ],
+        };
+      }
+      const nextBom = bom.map((b) =>
+        b.id === ev.bom_item_id
+          ? {
+              ...b,
+              onHand: Math.max(b.allocated, b.onHand + Math.round(ev.delta_qty)),
+              inventoryRev: (b.inventoryRev ?? 0) + 1,
+              pendingAdjustments: Math.max(0, (b.pendingAdjustments ?? 1) - 1),
+            }
+          : b,
+      );
+      const w = state.wastagePctByPo[ev.po_number] ?? 10;
+      const { required: reqY, free: freeY, def: defY } = computePo409YarnDeficit(nextBom, w);
+      const readinessPct = Math.min(100, Math.round((freeY / Math.max(1, reqY)) * 100));
+      return {
+        ...state,
+        pendingStockAdjustments: remaining,
+        bomByPo: { ...state.bomByPo, [ev.po_number]: nextBom },
+        localStockLedger: state.localStockLedger.map((l) =>
+          l.id === ev.id ? { ...l, status: 'posted', approved_by: 'demo-factory-md' } : l,
+        ),
+        switchInputs: ev.po_number === 'PO #409' ? { ...state.switchInputs, deficitKg: defY } : state.switchInputs,
+        pos: state.pos.map((po) =>
+          po.poNumber === ev.po_number
+            ? {
+                ...po,
+                bomReadinessPct: readinessPct,
+                risk: defY === 0 ? 'healthy' : defY <= 400 ? 'warning' : 'critical',
+              }
+            : po,
+        ),
+        auditLog: [
+          {
+            id: makeId('log'),
+            timestamp: stamp,
+            actorRole: state.role,
+            action: 'Stock Adjustment Approved',
+            target: `${ev.po_number} | ${ev.delta_qty > 0 ? `+${ev.delta_qty}` : ev.delta_qty} ${ev.unit}`,
+            entryHash: makeShortHash(`${stamp}|app|${ev.id}`),
+          },
+          ...state.auditLog,
+        ],
+      };
+    }
 
     case 'SET_WASTAGE_PCT': {
       const { poNumber, wastagePct } = action.payload;
@@ -514,10 +717,12 @@ Please confirm waiver approval so our compliance team can finalize the UD amendm
         bomByPo: { ...state.bomByPo, ...snap.bomByPo },
         approvals: snap.approvals,
         approvalVersions: snap.approvalVersions,
+        pendingStockAdjustments: snap.pendingStockAdjustments,
         switchInputs: { ...state.switchInputs, deficitKg: snap.deficitKg },
         liveSuppliers: snap.suppliers,
         liveFeatureImportance: snap.featureImportance,
         modelNote: snap.modelNote,
+        syntheticDemoCohort: snap.syntheticDemoCohort,
       };
     }
     case 'RESET_DEMO':
@@ -560,8 +765,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const roleRef = React.useRef(state.role);
   const bomRef = React.useRef(state.bomByPo);
+  const selectedPoRef = React.useRef(state.selectedPoNumber);
   roleRef.current = state.role;
   bomRef.current = state.bomByPo;
+  selectedPoRef.current = state.selectedPoNumber;
 
   const refreshLive = useCallback(async () => {
     const login = await demoSwitch(roleRef.current);
@@ -569,7 +776,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       dispatch({ type: 'SET_API_MODE', payload: 'offline' });
       return false;
     }
-    const snapshot = await loadLiveSnapshot(roleRef.current, bomRef.current['PO #409'] ?? []);
+    const snapshot = await loadLiveSnapshot(
+      roleRef.current,
+      bomRef.current[selectedPoRef.current] ?? bomRef.current['PO #409'] ?? [],
+      selectedPoRef.current,
+    );
     if (!snapshot) {
       dispatch({ type: 'SET_API_MODE', payload: 'offline' });
       return false;

@@ -86,6 +86,7 @@ class BomItem(TenantScopedMixin, Base):
     fixed_required = Column(Integer, nullable=True)
     on_hand = Column(Integer, nullable=False, default=0)
     allocated = Column(Integer, nullable=False, default=0)
+    inventory_rev = Column(Integer, nullable=False, default=0)
     unit_price_usd = Column(Float, nullable=False, default=0.0)
     cm_impact_usd = Column(Float, nullable=False, default=0.0)
 
@@ -117,6 +118,7 @@ class SwitchDecision(TenantScopedMixin, Base):
     id = Column(String(64), primary_key=True)
     po_number = Column(String(32), nullable=False, index=True)
     inventory_revision = Column(Integer, nullable=False)
+    inventory_rev = Column(Integer, nullable=True)
     deficit_kg = Column(Integer, nullable=False)
     moq_kg = Column(Integer, nullable=False)
     ud_days = Column(Integer, nullable=False)
@@ -143,15 +145,26 @@ class SwitchDecision(TenantScopedMixin, Base):
 
 class StockLedgerEvent(TenantScopedMixin, Base):
     __tablename__ = "stock_ledger_events"
+    __table_args__ = (UniqueConstraint("factory_id", "idempotency_key", name="uq_ledger_idem"),)
 
     id = Column(String(64), primary_key=True)
     challan_id = Column(String(64), ForeignKey("challan_uploads.id"), nullable=True)
+    bom_item_id = Column(String(64), nullable=True, index=True)
     po_number = Column(String(32), nullable=False)
     event_type = Column(String(48), nullable=False)
     delta_qty = Column(Float, nullable=False)
     unit = Column(String(16), nullable=False, default="kg")
     total_usd = Column(Float, nullable=False, default=0.0)
+    actor_user_id = Column(String(64), nullable=True)
     actor_role = Column(String(48), nullable=False)
+    reason_code = Column(String(32), nullable=True)
+    note = Column(String(500), nullable=True)
+    before_qty = Column(Float, nullable=True)
+    after_qty = Column(Float, nullable=True)
+    status = Column(String(24), nullable=False, default="posted")
+    idempotency_key = Column(String(64), nullable=True)
+    approved_by = Column(String(64), nullable=True)
+    reverses_event_id = Column(String(64), nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
 
 
@@ -187,6 +200,7 @@ class ApprovalDraftRecord(TenantScopedMixin, Base):
     financial_summary = Column(String(255), nullable=False)
     requires_price_masking = Column(Boolean, nullable=False, default=True)
     requires_md_approval = Column(Boolean, nullable=False, default=True)
+    created_by = Column(String(64), nullable=True)
     version = Column(Integer, nullable=False, default=1)
     co2e_tonnes = Column(Float, nullable=False, default=2.5)
     co2e_km = Column(Float, nullable=False, default=7500.0)
@@ -200,8 +214,10 @@ class ApprovalDraftRecord(TenantScopedMixin, Base):
 
 class AuditLogRecord(TenantScopedMixin, Base):
     __tablename__ = "audit_logs"
+    __table_args__ = (UniqueConstraint("factory_id", "seq", name="uq_audit_factory_seq"),)
 
     id = Column(String(64), primary_key=True)
+    seq = Column(Integer, nullable=True)
     actor_user_id = Column(String(64), nullable=False)
     actor_role = Column(String(48), nullable=False)
     action = Column(String(64), nullable=False)

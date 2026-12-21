@@ -13,7 +13,8 @@ import {
 import { useApp } from '../context/AppContext';
 import type { ApprovalStatus } from '../data/approvals';
 import { Badge, Button, Card, LockedPanel } from '../components/ui';
-import { decideApproval, downloadApprovalPdf, patchApproval } from '../api/client';
+import { decideApproval, downloadApprovalPdf, patchApproval, verifyAuditChain } from '../api/client';
+import { StockAdjustmentsQueue } from '../components/bom/StockAdjustmentsQueue';
 
 const STATUS_BADGE: Record<ApprovalStatus, 'amber' | 'green' | 'red' | 'neutral' | 'teal'> = {
   Pending: 'amber',
@@ -25,17 +26,19 @@ const STATUS_BADGE: Record<ApprovalStatus, 'amber' | 'green' | 'red' | 'neutral'
 
 export const ApprovalsPage: React.FC = () => {
   const { state, dispatch, t, isBuyingHouse, isFactoryMd, pushToast, refreshLive } = useApp();
+  const bn = state.language === 'bn';
+  const tr = (en: string, bnText: string) => (bn ? bnText : en);
 
   const handleAction = (id: string, title: string, status: ApprovalStatus) => {
     if (state.apiMode === 'live') {
       void (async () => {
         const draft = state.approvals.find((row) => row.id === id);
-        const version = state.approvalVersions[id] ?? 1;
+        let latestVersion = state.approvalVersions[id] ?? 1;
         if (draft) {
           const patched = await patchApproval(id, {
             subject: draft.subject,
             body: draft.body,
-            version,
+            version: latestVersion,
           });
           if (!patched.ok && patched.status !== 409) {
             pushToast({
@@ -45,8 +48,9 @@ export const ApprovalsPage: React.FC = () => {
             });
             return;
           }
+          if (patched.ok) latestVersion = patched.body.version;
         }
-        const decided = await decideApproval(id, status);
+        const decided = await decideApproval(id, status, latestVersion);
         if (!decided.ok) {
           pushToast({
             variant: 'error',
@@ -107,11 +111,16 @@ export const ApprovalsPage: React.FC = () => {
           <ShieldAlert className="w-5 h-5 text-teal-400 shrink-0" aria-hidden="true" />
           <div>
             <p className="text-sm font-bold">
-              AI never executes POs or payments. Manager sign-off required.
+              {tr(
+                'AI never executes POs or payments. Manager sign-off required.',
+                'এআই কখনো নিজে পিও বা পেমেন্ট করে না। ম্যানেজারের অনুমোদন আবশ্যক।',
+              )}
             </p>
             <p className="text-xs text-slate-300">
-              Merchandisers draft &amp; submit high-value switches; Factory MD holds final approval
-              authority. Approved drafts lock permanently.
+              {tr(
+                'Merchandisers draft & submit high-value switches; Factory MD holds final approval authority. Approved drafts lock permanently.',
+                'মার্চেন্ডাইজার খসড়া তৈরি ও জমা দেন; ফ্যাক্টরি এমডি চূড়ান্ত অনুমোদন দেন। অনুমোদিত খসড়া স্থায়ীভাবে লক হয়ে যায়।',
+              )}
             </p>
           </div>
         </div>
@@ -138,10 +147,10 @@ export const ApprovalsPage: React.FC = () => {
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-teal-600 hover:bg-teal-500 text-xs font-semibold text-white"
             >
               <FileDown className="w-3.5 h-3.5" />
-              Waiver &amp; Carbon PDF
+              {tr('Waiver & Carbon PDF', 'ওয়েভার ও কার্বন পিডিএফ')}
             </button>
           )}
-          <Badge variant="teal">3 PO #409 Switch Drafts</Badge>
+          <Badge variant="teal">{tr('3 PO #409 Switch Drafts', 'পিও #৪০৯-এর ৩টি খসড়া')}</Badge>
         </div>
       </div>
 
@@ -151,6 +160,9 @@ export const ApprovalsPage: React.FC = () => {
           reason="Buying House role can review Buyer Mill-Waiver wording, while UD fee and Mill C pricing drafts are hidden by factory privacy policy."
         />
       )}
+
+      {/* Pending Manual Stock Adjustments (Maker-Checker Queue) */}
+      {!isBuyingHouse && <StockAdjustmentsQueue />}
 
       {/* 3 Editable Draft Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
@@ -191,7 +203,7 @@ export const ApprovalsPage: React.FC = () => {
                         htmlFor={`subj-${draft.id}`}
                         className="block text-[11px] font-semibold text-slate-700 mb-1"
                       >
-                        Subject
+                        {tr('Subject', 'বিষয়')}
                       </label>
                       <input
                         id={`subj-${draft.id}`}
@@ -213,7 +225,9 @@ export const ApprovalsPage: React.FC = () => {
                         htmlFor={`body-${draft.id}`}
                         className="block text-[11px] font-semibold text-slate-700 mb-1"
                       >
-                        {isLocked ? 'Signed Draft Body (Read-Only)' : 'Editable Draft Body'}
+                        {isLocked
+                          ? tr('Signed Draft Body (Read-Only)', 'স্বাক্ষরিত খসড়া (শুধু পড়ার জন্য)')
+                          : tr('Editable Draft Body', 'সম্পাদনাযোগ্য খসড়ার বিবরণ')}
                       </label>
                       <textarea
                         id={`body-${draft.id}`}
@@ -246,7 +260,9 @@ export const ApprovalsPage: React.FC = () => {
                     onClick={() => handleAction(draft.id, draft.title, 'Submitted for MD')}
                     icon={<Send className="w-3.5 h-3.5" />}
                   >
-                    {draft.status === 'Submitted for MD' ? 'Queued for Factory MD' : 'Submit for MD Sign-Off'}
+                    {draft.status === 'Submitted for MD'
+                      ? tr('Queued for Factory MD', 'ফ্যাক্টরি এমডি-এর অপেক্ষায়')
+                      : tr('Submit for MD Sign-Off', 'এমডি অনুমোদনের জন্য জমা দিন')}
                   </Button>
                 ) : (
                   <Button
@@ -289,7 +305,7 @@ export const ApprovalsPage: React.FC = () => {
                     onClick={() => void handleCopy(draft.subject, draft.body)}
                     icon={<Copy className="w-3.5 h-3.5" />}
                   >
-                    Copy
+                    {tr('Copy', 'কপি')}
                   </Button>
                 )}
               </div>
@@ -303,9 +319,41 @@ export const ApprovalsPage: React.FC = () => {
         <div className="flex items-center justify-between mb-3">
           <div className="flex items-center gap-2">
             <ClipboardCheck className="w-4 h-4 text-teal-600" aria-hidden="true" />
-            <h3 className="text-sm font-bold text-slate-900">Approval &amp; Ledger Audit Log</h3>
+            <h3 className="text-sm font-bold text-slate-900">
+              {tr('Approval & Ledger Audit Log', 'অনুমোদন ও লেজার অডিট লগ')}
+            </h3>
           </div>
-          <Badge variant="neutral">{state.auditLog.length} entries · SHA-256 chained</Badge>
+          <div className="flex items-center gap-2">
+            {state.apiMode === 'live' && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  void verifyAuditChain().then((res) => {
+                    if (!res.ok) {
+                      pushToast({ variant: 'error', title: 'Audit verification failed' });
+                      return;
+                    }
+                    pushToast({
+                      variant: res.body.ok ? 'success' : 'error',
+                      title: res.body.ok
+                        ? `Audit chain verified (${res.body.checked} entries)`
+                        : `Audit chain broken at seq #${res.body.broken_seq}`,
+                      description: res.body.reason ?? 'All SHA-256 links intact.',
+                    });
+                  });
+                }}
+              >
+                {tr('Verify Chain', 'চেইন যাচাই করুন')}
+              </Button>
+            )}
+            <Badge variant="neutral">
+              {tr(
+                `${state.auditLog.length} entries · SHA-256 chained`,
+                `${state.auditLog.length}টি এন্ট্রি · SHA-256 চেইন`,
+              )}
+            </Badge>
+          </div>
         </div>
         <div className="divide-y divide-slate-100">
           {state.auditLog.map((entry) => (

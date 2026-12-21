@@ -138,12 +138,19 @@ export const poListSchema = z.union([z.array(factoryPoSchema), z.array(buyingHou
 export const bomItemSchema = z.object({
   id: z.string(),
   material: z.string(),
+  spec: z.string().optional(),
   unit: z.string(),
+  is_yarn: z.boolean().optional(),
+  po_qty: z.number().optional(),
+  grams_per_unit: z.number().nullable().optional(),
+  wastage_pct: z.number().optional(),
   required: z.number(),
   on_hand: z.number(),
   allocated: z.number(),
   free: z.number(),
   deficit: z.number(),
+  inventory_rev: z.number().optional(),
+  pending_adjustments: z.number().optional(),
   unit_price_usd: z.number(),
   cm_impact_usd: z.number(),
 });
@@ -151,6 +158,121 @@ export const bomItemSchema = z.object({
 export const bomResponseSchema = z.object({
   po_number: z.string(),
   items: z.array(bomItemSchema),
+});
+
+export const patchBomItemResponseSchema = z.object({
+  id: z.string(),
+  po_number: z.string(),
+  wastage_pct: z.number(),
+  required: z.number(),
+  free: z.number(),
+  deficit: z.number(),
+  bom_readiness_pct: z.number(),
+  inventory_rev: z.number(),
+  audit_hash: z.string(),
+});
+
+export const stockReasonCodeSchema = z.enum([
+  'PHYSICAL_COUNT',
+  'UNLOGGED_CHALLAN',
+  'DAMAGE_SHRINKAGE',
+  'RETURN_TO_SUPPLIER',
+  'TRANSFER_CORRECTION',
+  'OPENING_BALANCE',
+]);
+
+export type StockReasonCode = z.infer<typeof stockReasonCodeSchema>;
+
+export const stockLedgerEventSchema = z.object({
+  id: z.string(),
+  challan_id: z.string().nullable().optional(),
+  bom_item_id: z.string().nullable().optional(),
+  po_number: z.string(),
+  event_type: z.string(),
+  delta_qty: z.number(),
+  unit: z.string(),
+  total_usd: z.number(),
+  actor_user_id: z.string().nullable().optional(),
+  actor_role: z.string(),
+  reason_code: z.string().nullable().optional(),
+  note: z.string().nullable().optional(),
+  before_qty: z.number().nullable().optional(),
+  after_qty: z.number().nullable().optional(),
+  status: z.string(),
+  approved_by: z.string().nullable().optional(),
+  reverses_event_id: z.string().nullable().optional(),
+  created_at: z.string().nullable().optional(),
+});
+
+export type StockLedgerEventApi = z.infer<typeof stockLedgerEventSchema>;
+
+export const stockAdjustResponseSchema = z.object({
+  status: z.enum(['posted', 'pending_approval', 'rejected', 'reversed']),
+  replayed: z.boolean().optional(),
+  needs_md_approval: z.boolean().optional(),
+  on_hand: z.number().optional(),
+  free: z.number().optional(),
+  required: z.number().optional(),
+  deficit: z.number().optional(),
+  bom_readiness_pct: z.number().optional(),
+  inventory_rev: z.number().optional(),
+  event: stockLedgerEventSchema,
+  audit_hash: z.string().optional(),
+});
+
+export const bomLedgerResponseSchema = z.object({
+  po_number: z.string(),
+  events: z.array(stockLedgerEventSchema),
+});
+
+export const stockAdjustmentsResponseSchema = z.object({
+  adjustments: z.array(stockLedgerEventSchema),
+});
+
+export const stockAdjustmentDecideResponseSchema = z.object({
+  status: z.enum(['posted', 'rejected']),
+  on_hand: z.number().optional(),
+  free: z.number().optional(),
+  required: z.number().optional(),
+  deficit: z.number().optional(),
+  bom_readiness_pct: z.number().optional(),
+  inventory_rev: z.number().optional(),
+  event: stockLedgerEventSchema,
+  audit_hash: z.string(),
+});
+
+export const createPoResponseSchema = z.object({
+  id: z.string(),
+  po_number: z.string(),
+  buyer_code: z.string(),
+  bom_readiness_pct: z.number(),
+  required_yarn_kg: z.number(),
+  risk: z.string(),
+  audit_hash: z.string(),
+});
+
+export const importCsvResponseSchema = z.object({
+  imported_count: z.number(),
+  imported_pos: z.array(z.string()),
+  skipped_pos: z.array(z.string()),
+  errors: z
+    .array(
+      z.object({
+        row: z.number(),
+        po_number: z.string().optional(),
+        field: z.string(),
+        message: z.string(),
+      }),
+    )
+    .optional(),
+  audit_hash: z.string(),
+});
+
+export const auditVerifyResponseSchema = z.object({
+  ok: z.boolean(),
+  checked: z.number(),
+  broken_seq: z.number().nullable(),
+  reason: z.string().nullable(),
 });
 
 export const challanExtractRequestSchema = z.object({
@@ -340,13 +462,26 @@ export const supplierScoreSchema = z.object({
   directive: directiveSchema,
 });
 
+export const buyingHouseSupplierSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  location: z.string(),
+  specialty: z.string(),
+  buyer_approved: z.boolean(),
+  risk_level: z.enum(['critical', 'warning', 'healthy']),
+  privacy_masked: z.literal(true),
+});
+
 export const suppliersResponseSchema = z.object({
   model_engine: z.string(),
   model_artifact: z.string().nullable().optional(),
   data_source: z.string().optional(),
+  synthetic_demo_cohort: z.boolean().optional(),
+  privacy_masked: z.boolean().optional(),
   metrics: z
     .object({
       sufficient: z.boolean(),
+      synthetic_demo_cohort: z.boolean().optional(),
       total_rows: z.number(),
       holdout_precision: z.number().nullable().optional(),
       holdout_recall: z.number().nullable().optional(),
@@ -354,7 +489,7 @@ export const suppliersResponseSchema = z.object({
       sufficiency_note: z.string().optional(),
     })
     .optional(),
-  suppliers: z.array(supplierScoreSchema),
+  suppliers: z.array(z.union([supplierScoreSchema, buyingHouseSupplierSchema])),
   feature_importance: z.array(
     z.object({
       feature: z.string(),
@@ -454,11 +589,13 @@ export const copilotResponseSchema = z.union([copilotSupportedSchema, copilotOut
 
 export const approvalDecideRequestSchema = z.object({
   status: z.string(),
+  version: z.number().int().min(1),
 });
 
 export const approvalDecideResponseSchema = z.object({
   id: z.string(),
   status: z.string(),
+  version: z.number().optional(),
   locked_at: z.string().nullable(),
   audit_hash: z.string(),
 });
@@ -488,6 +625,14 @@ export type SuppliersResponse = z.infer<typeof suppliersResponseSchema>;
 export type BenchmarkResponse = z.infer<typeof benchmarkResponseSchema>;
 export type CopilotResponse = z.infer<typeof copilotResponseSchema>;
 export type ApprovalDecideResponse = z.infer<typeof approvalDecideResponseSchema>;
+export type StockAdjustResponse = z.infer<typeof stockAdjustResponseSchema>;
+export type BomLedgerResponse = z.infer<typeof bomLedgerResponseSchema>;
+export type StockAdjustmentsResponse = z.infer<typeof stockAdjustmentsResponseSchema>;
+export type StockAdjustmentDecideResponse = z.infer<typeof stockAdjustmentDecideResponseSchema>;
+export type CreatePoResponse = z.infer<typeof createPoResponseSchema>;
+export type ImportCsvResponse = z.infer<typeof importCsvResponseSchema>;
+export type AuditVerifyResponse = z.infer<typeof auditVerifyResponseSchema>;
+export type PatchBomItemResponse = z.infer<typeof patchBomItemResponseSchema>;
 
 export function isBuyingHousePo(po: FactoryPo | BuyingHousePo): po is BuyingHousePo {
   return 'privacy_masked' in po && po.privacy_masked === true;

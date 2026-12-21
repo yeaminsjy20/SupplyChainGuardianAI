@@ -26,6 +26,8 @@ interface ChatMessage {
 
 export const CopilotPage: React.FC = () => {
   const { state, t, isBuyingHouse } = useApp();
+  const bn = state.language === 'bn';
+  const tr = (en: string, bnText: string) => (bn ? bnText : en);
   const [input, setInput] = useState('');
   const [typing, setTyping] = useState(false);
   const [sourceModal, setSourceModal] = useState<CopilotRagCard | null>(null);
@@ -142,14 +144,20 @@ export const CopilotPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="teal" icon={<Lock className="w-3.5 h-3.5" />}>
-              PII and unit prices redacted before LLM call
+              {tr(
+                'PII and unit prices redacted before LLM call',
+                'এলএলএম কলের আগে ব্যক্তিগত তথ্য ও দর গোপন করা হয়',
+              )}
             </Badge>
             <Badge variant="navy" icon={<ShieldCheck className="w-3.5 h-3.5" />}>
-              factory_id RBAC enforced
+              {tr('factory_id RBAC enforced', 'factory_id আরবিএসি সক্রিয়')}
             </Badge>
           </div>
           <span className="text-xs text-slate-600">
-            Read-Only Parameterized SQL + ChromaDB Contract RAG
+            {tr(
+              'Read-Only Parameterized SQL + ChromaDB Contract RAG',
+              'রিড-অনলি প্যারামিটারাইজড এসকিউএল + কন্ট্রাক্ট RAG',
+            )}
           </span>
         </div>
       </Card>
@@ -189,7 +197,7 @@ export const CopilotPage: React.FC = () => {
                       <div className="flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
                           <Database className="w-4 h-4 text-teal-600" aria-hidden="true" />
-                          <span>Exact figures (Parameterized SQL)</span>
+                          <span>{tr('Exact figures (Parameterized SQL)', 'নির্ভুল তথ্য (প্যারামিটারাইজড এসকিউএল)')}</span>
                         </div>
                         <Badge variant="neutral" className="font-mono text-[11px]">
                           query template: {msg.payload.sql.templateName}
@@ -231,7 +239,7 @@ export const CopilotPage: React.FC = () => {
                         <div className="flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 text-xs font-bold text-slate-900">
                             <FileText className="w-4 h-4 text-[#0B1530]" aria-hidden="true" />
-                            <span>Contract clauses (RAG)</span>
+                            <span>{tr('Contract clauses (RAG)', 'চুক্তির ধারা (RAG)')}</span>
                           </div>
                           <Badge variant="teal">{msg.payload.rag.clauseId}</Badge>
                         </div>
@@ -263,7 +271,10 @@ export const CopilotPage: React.FC = () => {
         {typing && (
           <Card className="w-fit px-4 py-2.5">
             <span className="text-xs font-medium text-slate-600 animate-pulse">
-              Running parameterized SQL &amp; contract RAG lookup...
+              {tr(
+                'Running parameterized SQL & contract RAG lookup...',
+                'প্যারামিটারাইজড এসকিউএল ও চুক্তি অনুসন্ধান চলছে...',
+              )}
             </span>
           </Card>
         )}
@@ -282,12 +293,15 @@ export const CopilotPage: React.FC = () => {
           type="text"
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask about PO #409 deficit, Supplier B OTIF, §7.2 penalty, or LC expiry..."
+          placeholder={tr(
+            'Ask about PO #409 deficit, Supplier B OTIF, §7.2 penalty, or LC expiry...',
+            'পিও #৪০৯ ঘাটতি, সাপ্লায়ার বি ওটিআইএফ, §৭.২ জরিমানা বা এলসি মেয়াদ জানতে চান...',
+          )}
           aria-label="Ask SupplyChain Guardian Copilot"
           className="flex-1 px-3 py-2 text-sm bg-transparent focus:outline-none"
         />
         <Button type="submit" disabled={!input.trim() || typing} icon={<Send className="w-4 h-4" />}>
-          Ask
+          {tr('Ask', 'জিজ্ঞাসা করুন')}
         </Button>
       </form>
 

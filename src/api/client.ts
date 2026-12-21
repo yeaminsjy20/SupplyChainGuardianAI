@@ -2,7 +2,9 @@ import type { UserRole } from '../i18n';
 import {
   apiErrorSchema,
   approvalDecideResponseSchema,
+  auditVerifyResponseSchema,
   benchmarkResponseSchema,
+  bomLedgerResponseSchema,
   bomResponseSchema,
   challanCommitResponseSchema,
   challanExtractResponseSchema,
@@ -11,9 +13,15 @@ import {
   approvalDraftSchema,
   approvalListSchema,
   copilotResponseSchema,
+  createPoResponseSchema,
   demoResetSchema,
   draftGenerationSchema,
+  importCsvResponseSchema,
+  patchBomItemResponseSchema,
   reallocateResponseSchema,
+  stockAdjustResponseSchema,
+  stockAdjustmentDecideResponseSchema,
+  stockAdjustmentsResponseSchema,
   switchDecisionSchema,
   dashboardSchema,
   demoSwitchResponseSchema,
@@ -24,7 +32,9 @@ import {
   switchSimulateResponseSchema,
   type ApiErrorBody,
   type ApprovalDecideResponse,
+  type AuditVerifyResponse,
   type BenchmarkResponse,
+  type BomLedgerResponse,
   type BomResponse,
   type ChallanCommitRequest,
   type ChallanCommitResponse,
@@ -34,7 +44,14 @@ import {
   type ChallanUploadResponse,
   type ApprovalDraftApi,
   type CopilotResponse,
+  type CreatePoResponse,
   type DemoResetResponse,
+  type ImportCsvResponse,
+  type PatchBomItemResponse,
+  type StockAdjustResponse,
+  type StockAdjustmentDecideResponse,
+  type StockAdjustmentsResponse,
+  type StockReasonCode,
   type SwitchDecision,
   type DashboardResponse,
   type DemoSwitchResponse,
@@ -303,12 +320,110 @@ export async function queryCopilot(query: string): Promise<ApiResult<CopilotResp
 export async function decideApproval(
   draftId: string,
   status: string,
+  version: number = 1,
 ): Promise<ApiResult<ApprovalDecideResponse>> {
   return requestJson(
     `/approvals/${encodeURIComponent(draftId)}/decide`,
     approvalDecideResponseSchema,
-    jsonBody({ status }),
+    jsonBody({ status, version }),
   );
+}
+
+export async function createPo(body: {
+  po_number: string;
+  buyer_code: string;
+  supplier_name: string;
+  style: string;
+  qty: number;
+  etd?: string;
+  days_to_cutoff?: number;
+  vessel_name?: string;
+  air_freight_risk_usd?: number;
+  unit_price_usd?: number;
+  cm_cost_usd?: number;
+  grams_per_unit?: number;
+  wastage_pct?: number;
+  on_hand_kg?: number;
+  notes?: string;
+}): Promise<ApiResult<CreatePoResponse>> {
+  return requestJson('/pos', createPoResponseSchema, jsonBody(body));
+}
+
+export async function importPosCsv(file: File): Promise<ApiResult<ImportCsvResponse>> {
+  const form = new FormData();
+  form.append('file', file);
+  return requestJson('/pos/import-csv', importCsvResponseSchema, { method: 'POST', body: form }, AI_TIMEOUT_MS);
+}
+
+export async function patchBomItem(
+  poNumber: string,
+  itemId: string,
+  wastagePct: number,
+): Promise<ApiResult<PatchBomItemResponse>> {
+  return requestJson(
+    `/bom/${encodeURIComponent(poNumber)}/items/${encodeURIComponent(itemId)}`,
+    patchBomItemResponseSchema,
+    jsonBody({ wastage_pct: wastagePct }, 'PATCH'),
+  );
+}
+
+export async function adjustStockItem(
+  poNumber: string,
+  itemId: string,
+  body: {
+    mode: 'delta' | 'set';
+    qty: number;
+    reason_code: StockReasonCode;
+    note: string;
+    expected_inventory_rev: number;
+  },
+  idempotencyKey: string,
+): Promise<ApiResult<StockAdjustResponse>> {
+  return requestJson(
+    `/bom/${encodeURIComponent(poNumber)}/items/${encodeURIComponent(itemId)}/adjust`,
+    stockAdjustResponseSchema,
+    {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Idempotency-Key': idempotencyKey,
+      },
+      body: JSON.stringify(body),
+    },
+  );
+}
+
+export async function getBomLedger(
+  poNumber: string,
+  itemId?: string,
+): Promise<ApiResult<BomLedgerResponse>> {
+  const qs = itemId ? `?item_id=${encodeURIComponent(itemId)}` : '';
+  return requestJson(`/bom/${encodeURIComponent(poNumber)}/ledger${qs}`, bomLedgerResponseSchema);
+}
+
+export async function listStockAdjustments(
+  statusFilter = 'pending_approval',
+): Promise<ApiResult<StockAdjustmentsResponse>> {
+  return requestJson(
+    `/stock-adjustments?status_filter=${encodeURIComponent(statusFilter)}`,
+    stockAdjustmentsResponseSchema,
+  );
+}
+
+export async function decideStockAdjustment(
+  eventId: string,
+  decision: 'approve' | 'reject',
+  note = '',
+): Promise<ApiResult<StockAdjustmentDecideResponse>> {
+  return requestJson(
+    `/stock-adjustments/${encodeURIComponent(eventId)}/decide`,
+    stockAdjustmentDecideResponseSchema,
+    jsonBody({ decision, note }),
+  );
+}
+
+export async function verifyAuditChain(): Promise<ApiResult<AuditVerifyResponse>> {
+  return requestJson('/audit/verify', auditVerifyResponseSchema);
 }
 
 export async function downloadApprovalPdf(draftId: string): Promise<ApiResult<Blob>> {

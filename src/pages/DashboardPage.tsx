@@ -37,6 +37,8 @@ import { PO409_BOM } from '../data/bom';
 export const DashboardPage: React.FC = () => {
   const { state, dispatch, t, isBuyingHouse } = useApp();
   const navigate = useNavigate();
+  const bn = state.language === 'bn';
+  const tr = (en: string, bnText: string) => (bn ? bnText : en);
 
   // Enforce strict buyer-level scoping for Buying House role
   const visiblePos = isBuyingHouse
@@ -59,6 +61,8 @@ export const DashboardPage: React.FC = () => {
     : 2200;
   const po409Free = yarnItem ? Math.max(0, yarnItem.onHand - yarnItem.allocated) : 800;
   const po409DeficitKg = deficit(po409Req, po409Free);
+  const supplierB = state.liveSuppliers?.find((s) => s.id === 'supplier-b');
+  const supplierBRisk = supplierB ? supplierB.riskScore.toFixed(2) : '0.84';
 
   const allApproved = state.approvals.every((d) => d.status === 'Approved');
   const decisionLatency = allApproved ? '14 mins' : '3.2 days';
@@ -75,17 +79,17 @@ export const DashboardPage: React.FC = () => {
 
   const riskMixData = [
     {
-      name: 'Low Risk',
+      name: tr('Low Risk', 'কম ঝুঁকি'),
       value: visiblePos.filter((p) => p.risk === 'healthy').length,
       color: '#22C55E',
     },
     {
-      name: 'Watchlist',
+      name: tr('Watchlist', 'পর্যবেক্ষণ'),
       value: visiblePos.filter((p) => p.risk === 'warning').length,
       color: '#F59E0B',
     },
     {
-      name: 'Critical',
+      name: tr('Critical', 'সংকটজনক'),
       value: visiblePos.filter((p) => p.risk === 'critical').length,
       color: '#EF4444',
     },
@@ -112,18 +116,31 @@ export const DashboardPage: React.FC = () => {
             </div>
             <div className="space-y-1">
               <div className="flex flex-wrap items-center gap-2">
-                <Badge variant="teal">Recommended Next Action</Badge>
+                <Badge variant="teal">{tr('Recommended Next Action', 'প্রস্তাবিত পরবর্তী পদক্ষেপ')}</Badge>
                 <Badge variant="red" icon={<AlertOctagon className="w-3 h-3" aria-hidden="true" />}>
-                  PO #409 · Risk 0.84
+                  {tr(`PO #409 · Risk ${supplierBRisk}`, `পিও #৪০৯ · ঝুঁকি ${supplierBRisk}`)}
                 </Badge>
               </div>
               <p className="text-sm font-medium text-slate-100 leading-relaxed">
-                Recommended next action: Supplier B delay risk 0.84 on PO #409 ({po409DeficitKg.toLocaleString()} kg deficit).
-                Switching to Buyer-Approved Mill C saves{' '}
-                <span className="text-teal-300 font-bold tabular-nums">
-                  ~{formatCurrency(liveSavings)}
-                </span>{' '}
-                (live BOM &amp; freight model).
+                {bn ? (
+                  <>
+                    সাপ্লায়ার বি-এর বিলম্ব ঝুঁকি {supplierBRisk} (পিও #৪০৯-এ {po409DeficitKg.toLocaleString()} কেজি ঘাটতি)।
+                    বায়ার-অনুমোদিত মিল সি-তে সুইচ করলে সাশ্রয়{' '}
+                    <span className="text-teal-300 font-bold tabular-nums">
+                      ~{formatCurrency(liveSavings)}
+                    </span>{' '}
+                    (লাইভ বিওএম ও ফ্রেইট মডেল)।
+                  </>
+                ) : (
+                  <>
+                    Recommended next action: Supplier B delay risk {supplierBRisk} on PO #409 ({po409DeficitKg.toLocaleString()} kg deficit).
+                    Switching to Buyer-Approved Mill C saves{' '}
+                    <span className="text-teal-300 font-bold tabular-nums">
+                      ~{formatCurrency(liveSavings)}
+                    </span>{' '}
+                    (live BOM &amp; freight model).
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -156,10 +173,19 @@ export const DashboardPage: React.FC = () => {
           <Badge variant="navy">{t.roles[state.role]}</Badge>
           <span>
             {isBuyingHouse
-              ? `Buyer-safe view active (${state.buyerScope} only): factory unit prices, CM costs, and other buyers' POs are masked.`
+              ? tr(
+                  `Buyer-safe view active (${state.buyerScope} only): factory unit prices, CM costs, and other buyers' POs are masked.`,
+                  `বায়ার-নিরাপদ ভিউ সক্রিয় (শুধু ${state.buyerScope}): ফ্যাক্টরির মূল্য, সিএম খরচ ও অন্য বায়ারদের পিও গোপন রাখা হয়েছে।`,
+                )
               : state.role === 'Factory MD'
-              ? `Executive financial & approval view active across ${visiblePos.length} POs.`
-              : 'Operational merchandising view active: PO #409 flagged for immediate Switch review.'}
+              ? tr(
+                  `Executive financial & approval view active across ${visiblePos.length} POs.`,
+                  `${visiblePos.length}টি পিও জুড়ে নির্বাহী আর্থিক ও অনুমোদন ভিউ সক্রিয়।`,
+                )
+              : tr(
+                  'Operational merchandising view active: PO #409 flagged for immediate Switch review.',
+                  'অপারেশনাল মার্চেন্ডাইজিং ভিউ সক্রিয়: তাৎক্ষণিক সুইচ পর্যালোচনার জন্য পিও #৪০৯ চিহ্নিত।',
+                )}
           </span>
         </div>
       </div>
@@ -169,17 +195,17 @@ export const DashboardPage: React.FC = () => {
         <KpiCard
           label={t.kpis.activePos}
           value={String(visiblePos.length)}
-          subtext={`${atRiskPos.length} watchlist / at risk`}
+          subtext={tr(`${atRiskPos.length} watchlist / at risk`, `${atRiskPos.length}টি পর্যবেক্ষণ / ঝুঁকিপূর্ণ`)}
           tone="teal"
           icon={<Activity className="w-4 h-4 text-teal-600" />}
-          badge={<Badge variant="teal">{visiblePos.length} Active</Badge>}
+          badge={<Badge variant="teal">{tr(`${visiblePos.length} Active`, `${visiblePos.length} সক্রিয়`)}</Badge>}
           cta={{ label: t.buttons.viewAllPos, ariaLabel: t.buttons.viewAllPos, onClick: () => navigate('/pos') }}
         />
 
         <KpiCard
           label={t.kpis.airFreightRisk}
           value={formatCurrency(totalAirFreightRisk)}
-          subtext={isBuyingHouse ? t.hiddenPrivacy : `Across ${exposedCount} exposed POs`}
+          subtext={isBuyingHouse ? t.hiddenPrivacy : tr(`Across ${exposedCount} exposed POs`, `${exposedCount}টি ঝুঁকিপূর্ণ পিও-তে`)}
           tone={isBuyingHouse ? 'default' : totalAirFreightRisk > 0 ? 'red' : 'green'}
           locked={isBuyingHouse}
           lockedText={t.hiddenPrivacy}
@@ -193,12 +219,12 @@ export const DashboardPage: React.FC = () => {
           badge={
             isBuyingHouse ? (
               <Badge variant="neutral" icon={<Lock className="w-3 h-3" />}>
-                Privacy Guard
+                {tr('Privacy Guard', 'গোপনীয়তা সুরক্ষা')}
               </Badge>
             ) : (
               <RiskChip
                 level={totalAirFreightRisk > 0 ? 'critical' : 'healthy'}
-                label={totalAirFreightRisk > 0 ? 'High Exposure' : 'Mitigated'}
+                label={totalAirFreightRisk > 0 ? tr('High Exposure', 'উচ্চ ঝুঁকি') : tr('Mitigated', 'নিয়ন্ত্রিত')}
               />
             )
           }
@@ -211,20 +237,20 @@ export const DashboardPage: React.FC = () => {
           subtext={`${t.common.target}: 95%`}
           tone="amber"
           icon={<AlertTriangle className="w-4 h-4 text-amber-600" />}
-          badge={<RiskChip level="warning" label="-9 pts vs target" />}
+          badge={<RiskChip level="warning" label={tr('-9 pts vs target', 'লক্ষ্যের চেয়ে -৯')} />}
           cta={{ label: t.buttons.reviewAtRiskPos, ariaLabel: t.buttons.reviewAtRiskPos, onClick: () => navigate('/pos?risk=high') }}
         />
 
         <KpiCard
           label={t.kpis.yarnDeficit}
           value={`${po409DeficitKg.toLocaleString()} kg`}
-          subtext="Cut-off in 9 days"
+          subtext={tr('Cut-off in 9 days', 'কাট-অফ ৯ দিন বাকি')}
           tone={po409DeficitKg > 0 ? 'red' : 'green'}
           icon={<PackageX className="w-4 h-4 text-red-600" />}
           badge={
             <RiskChip
               level={po409DeficitKg > 0 ? 'critical' : 'healthy'}
-              label={po409DeficitKg > 0 ? 'Critical Deficit' : 'Covered'}
+              label={po409DeficitKg > 0 ? tr('Critical Deficit', 'গুরুতর ঘাটতি') : tr('Covered', 'পূর্ণ')}
             />
           }
           cta={{
@@ -236,14 +262,14 @@ export const DashboardPage: React.FC = () => {
 
         <KpiCard
           label={t.kpis.latency}
-          value={decisionLatency}
-          subtext={`${t.common.target}: <2 hrs`}
+          value={bn ? (allApproved ? '১৪ মিনিট' : '৩.২ দিন') : decisionLatency}
+          subtext={`${t.common.target}: ${tr('<2 hrs', '<২ ঘণ্টা')}`}
           tone={allApproved ? 'green' : 'amber'}
           icon={<Clock className="w-4 h-4 text-amber-600" />}
           badge={
             <RiskChip
               level={allApproved ? 'healthy' : 'warning'}
-              label={allApproved ? 'Target Met' : 'Action Needed'}
+              label={allApproved ? tr('Target Met', 'লক্ষ্য অর্জিত') : tr('Action Needed', 'পদক্ষেপ প্রয়োজন')}
             />
           }
           cta={{
@@ -259,8 +285,8 @@ export const DashboardPage: React.FC = () => {
         <Card>
           <div className="flex items-center justify-between mb-3">
             <div>
-              <h2 className="text-sm font-bold text-slate-900">OTIF 12-Week Trend</h2>
-              <p className="text-xs text-slate-500">Latest 86% vs 95% target</p>
+              <h2 className="text-sm font-bold text-slate-900">{tr('OTIF 12-Week Trend', 'ওটিআইএফ ১২ সপ্তাহের ধারা')}</h2>
+              <p className="text-xs text-slate-500">{tr('Latest 86% vs 95% target', 'সর্বশেষ ৮৬% বনাম ৯৫% লক্ষ্য')}</p>
             </div>
             <Badge variant="amber">86%</Badge>
           </div>
@@ -295,20 +321,23 @@ export const DashboardPage: React.FC = () => {
         <Card>
           <div className="flex items-center justify-between mb-3">
             <div>
-              <h2 className="text-sm font-bold text-slate-900">Air-Freight Exposure by PO</h2>
+              <h2 className="text-sm font-bold text-slate-900">{tr('Air-Freight Exposure by PO', 'পিও অনুযায়ী এয়ার-ফ্রেইট ঝুঁকি')}</h2>
               <p className="text-xs text-slate-500">
                 {isBuyingHouse
                   ? t.hiddenPrivacy
-                  : `At-risk shipments (${formatCurrency(totalAirFreightRisk)} total)`}
+                  : tr(`At-risk shipments (${formatCurrency(totalAirFreightRisk)} total)`, `ঝুঁকিপূর্ণ শিপমেন্ট (মোট ${formatCurrency(totalAirFreightRisk)})`)}
               </p>
             </div>
-            {!isBuyingHouse && <Badge variant="red">PO #409 Peak</Badge>}
+            {!isBuyingHouse && <Badge variant="red">{tr('PO #409 Peak', 'পিও #৪০৯ সর্বোচ্চ')}</Badge>}
           </div>
           {isBuyingHouse ? (
             <LockedPanel
-              title="Air-Freight Cost Breakdown Masked"
-              reason="Buying House role views ETD & vessel cut-off status without factory freight or CM cost exposure."
-              badgeText="Privacy Guard"
+              title={tr('Air-Freight Cost Breakdown Masked', 'এয়ার-ফ্রেইট খরচের বিবরণ গোপনকৃত')}
+              reason={tr(
+                'Buying House role views ETD & vessel cut-off status without factory freight or CM cost exposure.',
+                'বায়িং হাউস ভূমিকা ফ্যাক্টরির ফ্রেইট বা সিএম খরচ ছাড়াই ইটিডি ও জাহাজ কাট-অফ দেখে।',
+              )}
+              badgeText={tr('Privacy Guard', 'গোপনীয়তা সুরক্ষা')}
             />
           ) : (
             <div className="h-52 w-full">
@@ -328,9 +357,9 @@ export const DashboardPage: React.FC = () => {
         <Card>
           <div className="flex items-center justify-between mb-3">
             <div>
-              <h2 className="text-sm font-bold text-slate-900">PO Supplier Risk Mix</h2>
+              <h2 className="text-sm font-bold text-slate-900">{tr('PO Supplier Risk Mix', 'পিও সরবরাহকারী ঝুঁকির অনুপাত')}</h2>
               <p className="text-xs text-slate-500">
-                {visiblePos.length} active POs by live risk status
+                {tr(`${visiblePos.length} active POs by live risk status`, `লাইভ ঝুঁকি অনুযায়ী ${visiblePos.length}টি সক্রিয় পিও`)}
               </p>
             </div>
             <Badge variant="neutral">n = {visiblePos.length}</Badge>
@@ -378,9 +407,9 @@ export const DashboardPage: React.FC = () => {
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-2">
               <AlertOctagon className="w-4 h-4 text-red-600" aria-hidden="true" />
-              <h2 className="text-sm font-bold text-slate-900">Critical &amp; Watch Alerts</h2>
+              <h2 className="text-sm font-bold text-slate-900">{tr('Critical & Watch Alerts', 'সংকটজনক ও পর্যবেক্ষণ সতর্কতা')}</h2>
             </div>
-            <Badge variant="red">{visibleAlerts.length} active</Badge>
+            <Badge variant="red">{tr(`${visibleAlerts.length} active`, `${visibleAlerts.length}টি সক্রিয়`)}</Badge>
           </div>
           <div className="space-y-3">
             {visibleAlerts.map((alert) => {
@@ -427,10 +456,10 @@ export const DashboardPage: React.FC = () => {
             <div className="flex items-center gap-2">
               <Ship className="w-4 h-4 text-teal-600" aria-hidden="true" />
               <h2 className="text-sm font-bold text-slate-900">
-                14-Day Chattogram Vessel Cut-Off Timeline
+                {tr('14-Day Chattogram Vessel Cut-Off Timeline', '১৪ দিনের চট্টগ্রাম জাহাজ কাট-অফ সময়সূচি')}
               </h2>
             </div>
-            <Badge variant="teal">{vesselTimeline.length} POs</Badge>
+            <Badge variant="teal">{tr(`${vesselTimeline.length} POs`, `${vesselTimeline.length}টি পিও`)}</Badge>
           </div>
           <div className="space-y-2.5 max-h-[380px] overflow-y-auto pr-1">
             {vesselTimeline.map((po) => (

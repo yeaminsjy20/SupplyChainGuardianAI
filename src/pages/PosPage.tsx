@@ -1,6 +1,8 @@
 import React, { useMemo, useState, useEffect } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Filter, RotateCcw, ArrowRight } from 'lucide-react';
+import { Filter, RotateCcw, ArrowRight, Plus, FileSpreadsheet } from 'lucide-react';
+import { AddPoModal } from '../components/pos/AddPoModal';
+import { ImportCsvModal } from '../components/pos/ImportCsvModal';
 import { type PurchaseOrder, type POStatus, type RiskLevel } from '../data/pos';
 import { PO409_BOM } from '../data/bom';
 import { useApp } from '../context/AppContext';
@@ -34,9 +36,13 @@ function parseRiskParam(param: string | null): RiskFilterValue {
 }
 
 export const PosPage: React.FC = () => {
-  const { state, t, isBuyingHouse } = useApp();
+  const { state, dispatch, t, isBuyingHouse } = useApp();
+  const bn = state.language === 'bn';
+  const tr = (en: string, bnText: string) => (bn ? bnText : en);
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
+  const [addPoOpen, setAddPoOpen] = useState(false);
+  const [importCsvOpen, setImportCsvOpen] = useState(false);
 
   const [statusFilter, setStatusFilter] = useState<'ALL' | POStatus>('ALL');
   const [riskFilter, setRiskFilter] = useState<RiskFilterValue>(() =>
@@ -128,7 +134,7 @@ export const PosPage: React.FC = () => {
   const columns: ColumnDef<PurchaseOrder>[] = [
     {
       key: 'poNumber',
-      header: 'PO #',
+      header: tr('PO #', 'পিও #'),
       sortable: true,
       render: (po) => (
         <div>
@@ -139,36 +145,36 @@ export const PosPage: React.FC = () => {
     },
     {
       key: 'buyerCode',
-      header: 'Buyer',
+      header: tr('Buyer', 'বায়ার'),
       sortable: true,
       render: (po) => <Badge variant="navy">{po.buyerCode}</Badge>,
     },
     {
       key: 'status',
-      header: 'Status',
+      header: tr('Status', 'অবস্থা'),
       render: (po) => <Badge variant="neutral">{po.status}</Badge>,
     },
     {
       key: 'etd',
-      header: 'ETD / Cut-Off',
+      header: tr('ETD / Cut-Off', 'ইটিডি / কাট-অফ'),
       sortable: true,
       render: (po) => (
         <div>
           <div className="font-medium tabular-nums">{po.etd}</div>
-          <div className="text-xs text-slate-500">{po.daysToCutoff}d to cut-off</div>
+          <div className="text-xs text-slate-500">{tr(`${po.daysToCutoff}d to cut-off`, `কাট-অফ ${po.daysToCutoff} দিন`)}</div>
         </div>
       ),
     },
     {
       key: 'qty',
-      header: 'Qty',
+      header: tr('Qty', 'পরিমাণ'),
       sortable: true,
       align: 'right',
       render: (po) => <span className="tabular-nums font-medium">{po.qty.toLocaleString()}</span>,
     },
     {
       key: 'bomReadinessPct',
-      header: 'BOM Ready',
+      header: tr('BOM Ready', 'বিওএম প্রস্তুত'),
       sortable: true,
       align: 'right',
       render: (po) => (
@@ -191,7 +197,7 @@ export const PosPage: React.FC = () => {
     },
     {
       key: 'unitPrice',
-      header: 'FOB / CM',
+      header: tr('FOB / CM', 'এফওবি / সিএম'),
       align: 'right',
       render: (po) => (
         <PrivacyValue
@@ -203,7 +209,7 @@ export const PosPage: React.FC = () => {
     },
     {
       key: 'risk',
-      header: 'Risk',
+      header: tr('Risk', 'ঝুঁকি'),
       sortable: true,
       render: (po) => <RiskChip level={po.risk} />,
     },
@@ -216,14 +222,14 @@ export const PosPage: React.FC = () => {
         <div className="flex flex-wrap items-center gap-3">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-600">
             <Filter className="w-4 h-4 text-teal-600" />
-            <span>Filters:</span>
+            <span>{tr('Filters:', 'ফিল্টার:')}</span>
           </div>
 
           <input
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search PO #, buyer, style..."
+            placeholder={tr('Search PO #, buyer, style...', 'পিও #, বায়ার, স্টাইল খুঁজুন...')}
             aria-label="Search purchase orders"
             className="px-3 py-1.5 text-xs rounded-lg border border-slate-300 bg-white w-full sm:w-52"
           />
@@ -234,7 +240,7 @@ export const PosPage: React.FC = () => {
             onChange={(e) => setStatusFilter(e.target.value as 'ALL' | POStatus)}
             className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white"
           >
-            <option value="ALL">All Statuses</option>
+            <option value="ALL">{tr('All Statuses', 'সব অবস্থা')}</option>
             {statuses.map((s) => (
               <option key={s} value={s}>
                 {s}
@@ -248,7 +254,7 @@ export const PosPage: React.FC = () => {
             onChange={(e) => setBuyerFilter(e.target.value)}
             className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white"
           >
-            <option value="ALL">All Buyers</option>
+            <option value="ALL">{tr('All Buyers', 'সব বায়ার')}</option>
             {buyers.map((b) => (
               <option key={b} value={b}>
                 {b}
@@ -271,18 +277,42 @@ export const PosPage: React.FC = () => {
             }}
             className="px-2.5 py-1.5 text-xs rounded-lg border border-slate-300 bg-white"
           >
-            <option value="ALL">All Risks</option>
-            <option value="high">High (Critical)</option>
-            <option value="warning">Watch</option>
-            <option value="healthy">On Track</option>
+            <option value="ALL">{tr('All Risks', 'সব ঝুঁকি')}</option>
+            <option value="high">{tr('High (Critical)', 'উচ্চ (সংকটজনক)')}</option>
+            <option value="warning">{tr('Watch', 'পর্যবেক্ষণ')}</option>
+            <option value="healthy">{tr('On Track', 'স্বাভাবিক')}</option>
           </select>
 
           <Button size="sm" variant="ghost" onClick={resetFilters} icon={<RotateCcw className="w-3.5 h-3.5" />}>
-            Reset
+            {t.resetShort}
           </Button>
 
-          <span className="ml-auto text-xs font-medium text-slate-500">
-            Showing {filtered.length} of {scopedPos.length} POs
+          {!isBuyingHouse && (
+            <div className="flex items-center gap-2 ml-auto">
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => setImportCsvOpen(true)}
+                icon={<FileSpreadsheet className="w-3.5 h-3.5" />}
+              >
+                {tr('Import CSV', 'সিএসভি আমদানি')}
+              </Button>
+              <Button
+                size="sm"
+                variant="primary"
+                onClick={() => setAddPoOpen(true)}
+                icon={<Plus className="w-3.5 h-3.5" />}
+              >
+                {tr('Add PO', 'নতুন পিও')}
+              </Button>
+            </div>
+          )}
+
+          <span className={`${isBuyingHouse ? 'ml-auto' : ''} text-xs font-medium text-slate-500`}>
+            {tr(
+              `Showing ${filtered.length} of ${scopedPos.length} POs`,
+              `${scopedPos.length}টির মধ্যে ${filtered.length}টি পিও দেখানো হচ্ছে`,
+            )}
           </span>
         </div>
       </Card>
@@ -321,8 +351,8 @@ export const PosPage: React.FC = () => {
               activeId={drawerTab}
               onChange={(id) => setDrawerTab(id as 'summary' | 'bom')}
               items={[
-                { id: 'summary', label: 'PO Summary' },
-                { id: 'bom', label: 'BOM Readiness' },
+                { id: 'summary', label: tr('PO Summary', 'পিও সারসংক্ষেপ') },
+                { id: 'bom', label: tr('BOM Readiness', 'বিওএম প্রস্তুতি') },
               ]}
             />
 
@@ -331,31 +361,31 @@ export const PosPage: React.FC = () => {
                 <div className="flex flex-wrap items-center gap-2">
                   <RiskChip level={selectedPo.risk} />
                   <Badge variant="neutral">{selectedPo.status}</Badge>
-                  <Badge variant="teal">{selectedPo.daysToCutoff} days to cut-off</Badge>
+                  <Badge variant="teal">{tr(`${selectedPo.daysToCutoff} days to cut-off`, `কাট-অফ ${selectedPo.daysToCutoff} দিন বাকি`)}</Badge>
                 </div>
 
                 <div className="grid grid-cols-2 gap-3 text-xs">
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                    <div className="text-slate-500">Order Quantity</div>
+                    <div className="text-slate-500">{tr('Order Quantity', 'অর্ডার পরিমাণ')}</div>
                     <div className="font-bold text-slate-900 text-sm mt-0.5 tabular-nums">
-                      {selectedPo.qty.toLocaleString()} pcs
+                      {selectedPo.qty.toLocaleString()} {tr('pcs', 'পিস')}
                     </div>
                   </div>
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                    <div className="text-slate-500">Vessel & ETD</div>
+                    <div className="text-slate-500">{tr('Vessel & ETD', 'জাহাজ ও ইটিডি')}</div>
                     <div className="font-bold text-slate-900 text-sm mt-0.5">{selectedPo.etd}</div>
                     <div className="text-[11px] text-slate-500 truncate">
                       {selectedPo.vesselName}
                     </div>
                   </div>
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                    <div className="text-slate-500">Primary Mill / Vendor</div>
+                    <div className="text-slate-500">{tr('Primary Mill / Vendor', 'মূল মিল / সরবরাহকারী')}</div>
                     <div className="font-bold text-slate-900 text-sm mt-0.5">
                       {selectedPo.supplierName}
                     </div>
                   </div>
                   <div className="p-3 rounded-lg bg-slate-50 border border-slate-200">
-                    <div className="text-slate-500">Unit FOB / CM Cost</div>
+                    <div className="text-slate-500">{tr('Unit FOB / CM Cost', 'ইউনিট এফওবি / সিএম খরচ')}</div>
                     <div className="font-bold text-slate-900 text-sm mt-0.5">
                       <PrivacyValue
                         hidden={isBuyingHouse}
@@ -377,23 +407,27 @@ export const PosPage: React.FC = () => {
                 </div>
 
                 <div className="flex flex-wrap gap-2 pt-2">
-                  {selectedPo.poNumber === 'PO #409' && (
+                  {(selectedPo.poNumber === 'PO #409' || selectedPo.risk !== 'healthy') && (
                     <Button
                       onClick={() => {
+                        const target = selectedPo.poNumber;
+                        dispatch({ type: 'SET_SELECTED_PO', payload: target });
                         setSelectedPo(null);
-                        navigate('/switch');
+                        navigate(`/switch?po=${encodeURIComponent(target)}`);
                       }}
                       icon={<ArrowRight className="w-4 h-4" />}
                     >
                       Simulate Mill C Switch
                     </Button>
                   )}
-                  {state.role === 'Merchandiser' && (
+                  {(state.role === 'Merchandiser' || state.role === 'Factory MD') && (
                     <Button
                       variant="outline"
                       onClick={() => {
+                        const target = selectedPo.poNumber;
+                        dispatch({ type: 'SET_SELECTED_PO', payload: target });
                         setSelectedPo(null);
-                        navigate('/bom');
+                        navigate(`/bom?po=${encodeURIComponent(target)}`);
                       }}
                     >
                       Open {selectedPo.poNumber} BOM
@@ -440,6 +474,9 @@ export const PosPage: React.FC = () => {
           </div>
         )}
       </Drawer>
+
+      <AddPoModal open={addPoOpen} onClose={() => setAddPoOpen(false)} />
+      <ImportCsvModal open={importCsvOpen} onClose={() => setImportCsvOpen(false)} />
     </div>
   );
 };

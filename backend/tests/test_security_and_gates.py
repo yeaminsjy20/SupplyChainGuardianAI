@@ -186,14 +186,14 @@ def test_approval_role_separation_and_pdf():
     mr_hdr = token_for("Merchandiser")
     md_hdr = token_for("Factory MD")
 
-    # Merchandiser CANNOT final-approve high-value Mill C PO
-    r_forbid = client.post("/api/v1/approvals/apr-po/decide", json={"status": "Approved"}, headers=mr_hdr)
-    assert r_forbid.status_code == 403
+    # Merchandiser CANNOT final-approve high-value Mill C PO OR Buyer Mill-Waiver (S-1)
+    assert client.post("/api/v1/approvals/apr-po/decide", json={"status": "Approved", "version": 1}, headers=mr_hdr).status_code == 403
+    assert client.post("/api/v1/approvals/apr-waiver/decide", json={"status": "Approved", "version": 1}, headers=mr_hdr).status_code == 403
 
-    # Factory MD approves -> locks permanently
-    r_ok = client.post("/api/v1/approvals/apr-po/decide", json={"status": "Approved"}, headers=md_hdr)
+    # Factory MD approves -> locks permanently (version increments 1 -> 2)
+    r_ok = client.post("/api/v1/approvals/apr-po/decide", json={"status": "Approved", "version": 1}, headers=md_hdr)
     assert r_ok.status_code == 200
-    assert client.post("/api/v1/approvals/apr-po/decide", json={"status": "Rejected"}, headers=md_hdr).status_code == 409
+    assert client.post("/api/v1/approvals/apr-po/decide", json={"status": "Rejected", "version": 2}, headers=md_hdr).status_code == 409
 
     # PDF export works via ReportLab
     pdf = client.get("/api/v1/approvals/apr-waiver/pdf", headers=md_hdr)
@@ -210,14 +210,16 @@ def test_b0_production_secret_guard_and_demo_reset():
     secure = Settings(demo_mode=False, jwt_secret="strong-prod-secret-value-123456")
     secure.validate_production_security()  # Should not raise
 
-    # Unauthenticated /demo/reset is rejected (401); Buying House is rejected (403)
+    # Unauthenticated /demo/reset is rejected (401); Buying House & Merchandiser are rejected (403)
     assert client.post("/api/v1/demo/reset").status_code == 401
     bh_hdr = token_for("Buying House")
     assert client.post("/api/v1/demo/reset", headers=bh_hdr).status_code == 403
-
-    # Authenticated demo reset restores PO #409 deficit to 1400 kg from scenario.json
     mr_hdr = token_for("Merchandiser")
-    reset_resp = client.post("/api/v1/demo/reset", headers=mr_hdr)
+    assert client.post("/api/v1/demo/reset", headers=mr_hdr).status_code == 403
+
+    # Authenticated Factory MD demo reset restores PO #409 deficit to 1400 kg from scenario.json
+    md_hdr = token_for("Factory MD")
+    reset_resp = client.post("/api/v1/demo/reset", headers=md_hdr)
     assert reset_resp.status_code == 200
     body = reset_resp.json()
     assert body["status"] == "reset"
@@ -228,9 +230,13 @@ def test_b0_production_secret_guard_and_demo_reset():
     assert dash["yarn_deficit_kg"] == 1400
 
 
+def _md_reset():
+    client.post("/api/v1/demo/reset", headers=token_for("Factory MD"))
+
+
 def test_b1_file_upload_no_sample_defaults_and_validation():
     mr_hdr = token_for("Merchandiser")
-    client.post("/api/v1/demo/reset", headers=mr_hdr)
+    _md_reset()
 
     # Build a minimal valid PNG in memory
     img = Image.new("RGB", (64, 64), color=(240, 240, 240))
@@ -294,7 +300,7 @@ def test_b1_file_upload_no_sample_defaults_and_validation():
 
 def test_b1_commit_persists_full_payload_and_audit_hash_64():
     mr_hdr = token_for("Merchandiser")
-    client.post("/api/v1/demo/reset", headers=mr_hdr)
+    _md_reset()
 
     ext = client.post(
         "/api/v1/ocr/challans/extract",
@@ -340,7 +346,7 @@ def test_b1_commit_persists_full_payload_and_audit_hash_64():
 
 def test_b1_concurrent_double_commit_creates_single_ledger_event():
     mr_hdr = token_for("Merchandiser")
-    client.post("/api/v1/demo/reset", headers=mr_hdr)
+    _md_reset()
 
     ext = client.post(
         "/api/v1/ocr/challans/extract",
@@ -382,7 +388,7 @@ def test_b1_concurrent_double_commit_creates_single_ledger_event():
 
 def test_b2_saved_switch_reallocation_and_stale_inventory():
     mr_hdr = token_for("Merchandiser")
-    client.post("/api/v1/demo/reset", headers=mr_hdr)
+    _md_reset()
 
     # NO_SHORTAGE and NOT_ECONOMICAL verdicts
     no_short = client.post("/api/v1/switch/simulate", json={"deficit_kg": 0}, headers=mr_hdr).json()
@@ -448,7 +454,7 @@ def test_b2_saved_switch_reallocation_and_stale_inventory():
     assert client.post(f"/api/v1/ocr/challans/{ext['id']}/commit", headers=mr_hdr).status_code == 200
 
     md_hdr = token_for("Factory MD")
-    stale_decide = client.post(f"/api/v1/approvals/{po_draft_id}/decide", json={"status": "Approved"}, headers=md_hdr)
+    stale_decide = client.post(f"/api/v1/approvals/{po_draft_id}/decide", json={"status": "Approved", "version": 1}, headers=md_hdr)
     assert stale_decide.status_code == 409
     assert stale_decide.json()["detail"]["code"] == "stale_inventory"
 
@@ -456,7 +462,7 @@ def test_b2_saved_switch_reallocation_and_stale_inventory():
 def test_b3_approvals_crud_patch_and_dynamic_pdf():
     mr_hdr = token_for("Merchandiser")
     md_hdr = token_for("Factory MD")
-    client.post("/api/v1/demo/reset", headers=mr_hdr)
+    _md_reset()
 
     lst = client.get("/api/v1/approvals", headers=mr_hdr)
     assert lst.status_code == 200
@@ -481,11 +487,11 @@ def test_b3_approvals_crud_patch_and_dynamic_pdf():
     assert draft_pdf.content.startswith(b"%PDF-")
 
     # Invalid status rejected with 422
-    assert client.post("/api/v1/approvals/apr-po/decide", json={"status": "BogusStatus"}, headers=md_hdr).status_code == 422
+    assert client.post("/api/v1/approvals/apr-po/decide", json={"status": "BogusStatus", "version": 2}, headers=md_hdr).status_code == 422
 
-    # Merchandiser submits for MD, Factory MD approves
-    assert client.post("/api/v1/approvals/apr-po/decide", json={"status": "Submitted for MD"}, headers=mr_hdr).status_code == 200
-    approved = client.post("/api/v1/approvals/apr-po/decide", json={"status": "Approved"}, headers=md_hdr)
+    # Merchandiser submits for MD (v2 -> v3), Factory MD approves (v3 -> v4)
+    assert client.post("/api/v1/approvals/apr-po/decide", json={"status": "Submitted for MD", "version": 2}, headers=mr_hdr).status_code == 200
+    approved = client.post("/api/v1/approvals/apr-po/decide", json={"status": "Approved", "version": 3}, headers=md_hdr)
     assert approved.status_code == 200
     audit_hash = approved.json()["audit_hash"]
     assert len(audit_hash) == 64
@@ -507,7 +513,7 @@ def test_b3_approvals_crud_patch_and_dynamic_pdf():
 
 def test_b4_ocr_review_gate_and_pdf_rasterization():
     mr_hdr = token_for("Merchandiser")
-    client.post("/api/v1/demo/reset", headers=mr_hdr)
+    _md_reset()
 
     # Corrupted PDF upload returns 400
     bad_pdf = client.post(
@@ -608,7 +614,7 @@ def test_b6_cross_factory_token_isolation():
 
 def test_b7_multi_po_creation_csv_import_and_copilot():
     mr_hdr = token_for("Merchandiser")
-    client.post("/api/v1/demo/reset", headers=mr_hdr)
+    _md_reset()
 
     # 1. Create a new PO dynamically
     created = client.post(
@@ -652,8 +658,9 @@ def test_b7_multi_po_creation_csv_import_and_copilot():
     assert c_all.json()["sql"]["template_name"] == "portfolio_po_risk_summary"
     assert len(c_all.json()["sql"]["rows"]) >= 6
 
-    # 4. Upgraded XGBoost metrics are sufficient and all 4 features have non-zero weight
+    # 4. Honest synthetic demo flag: sufficient is False while trained on synthetic cohort
     sups = client.get("/api/v1/suppliers", headers=mr_hdr).json()
-    assert sups["metrics"]["sufficient"] is True
+    assert sups["metrics"]["sufficient"] is False
+    assert sups["synthetic_demo_cohort"] is True
     assert sups["metrics"]["total_rows"] >= 300
     assert all(f["weightPct"] > 0 for f in sups["feature_importance"])

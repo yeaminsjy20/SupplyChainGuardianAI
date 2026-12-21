@@ -7,11 +7,20 @@ import type { UserRole } from '../i18n';
 import {
   getBom,
   listApprovals,
+  listStockAdjustments,
   getDashboard,
   getPos,
   getSuppliers,
 } from './client';
-import type { ApprovalDraftApi, BomResponse, DashboardResponse, FactoryPo, BuyingHousePo, SuppliersResponse } from './types';
+import type {
+  ApprovalDraftApi,
+  BomResponse,
+  DashboardResponse,
+  FactoryPo,
+  BuyingHousePo,
+  StockLedgerEventApi,
+  SuppliersResponse,
+} from './types';
 import { isBuyingHousePo } from './types';
 
 const PO_STATUSES: POStatus[] = ['At Risk', 'In Production', 'Yarn Pending', 'Ready to Ship', 'Cut-Off Watch'];
@@ -29,10 +38,12 @@ export interface LiveSnapshot {
   bomByPo: Record<string, BomItem[]>;
   approvals: ApprovalDraft[];
   approvalVersions: Record<string, number>;
+  pendingStockAdjustments: StockLedgerEventApi[];
   deficitKg: number;
   suppliers: SupplierProfile[];
   featureImportance: { feature: string; weightPct: number }[];
   modelNote: string;
+  syntheticDemoCohort: boolean;
 }
 
 function asStatus(value: string): POStatus {
@@ -75,15 +86,17 @@ export function mergeBom(poNumber: string, response: BomResponse, fallback: BomI
       id: item.id,
       poNumber,
       material: item.material,
-      spec: known?.spec ?? item.material,
+      spec: item.spec ?? known?.spec ?? item.material,
       unit: item.unit === 'pcs' ? 'pcs' : 'kg',
-      isYarn: known?.isYarn ?? item.unit === 'kg',
-      poQty: known?.poQty ?? item.required,
-      gramsPerUnit: known?.gramsPerUnit,
-      defaultWastagePct: known?.defaultWastagePct ?? 10,
+      isYarn: item.is_yarn ?? known?.isYarn ?? item.unit === 'kg',
+      poQty: item.po_qty ?? known?.poQty ?? item.required,
+      gramsPerUnit: item.grams_per_unit ?? known?.gramsPerUnit,
+      defaultWastagePct: item.wastage_pct ?? known?.defaultWastagePct ?? 10,
       fixedRequired: known?.fixedRequired ?? (item.unit === 'pcs' ? item.required : undefined),
       onHand: item.on_hand,
       allocated: item.allocated,
+      inventoryRev: item.inventory_rev ?? known?.inventoryRev ?? 0,
+      pendingAdjustments: item.pending_adjustments ?? 0,
       unitPriceUsd: item.unit_price_usd,
       cmImpactUsd: item.cm_impact_usd,
     };
@@ -124,6 +137,24 @@ export function mapApprovals(rows: ApprovalDraftApi[]): {
 function mapSuppliers(response: SuppliersResponse): SupplierProfile[] {
   return response.suppliers.map((supplier) => {
     const known = SUPPLIERS.find((row) => row.id === supplier.id);
+    if ('privacy_masked' in supplier) {
+      return {
+        id: supplier.id,
+        name: supplier.name,
+        location: supplier.location,
+        specialty: supplier.specialty,
+        riskScore: 0,
+        riskLevel: asRisk(supplier.risk_level),
+        onTimePct: 0,
+        lateDeliveriesNote: 'Hidden by factory privacy policy',
+        projectedSlippageDays: 0,
+        buyerApproved: supplier.buyer_approved,
+        udLeadTimeDays: 0,
+        moqKg: 0,
+        ruleBasedFallback: false,
+        sparkline: [],
+      };
+    }
     return {
       id: supplier.id,
       name: supplier.name,
@@ -157,6 +188,7 @@ function yarnOnHandFromDeficit(deficitKg: number, fallback: BomItem[]): BomItem[
 export async function loadLiveSnapshot(
   role: UserRole,
   currentBom: BomItem[],
+  selectedPoNumber = 'PO #409',
 ): Promise<LiveSnapshot | null> {
   const [posResult, dashboardResult, suppliersResult] = await Promise.all([
     getPos(),
@@ -166,38 +198,59 @@ export async function loadLiveSnapshot(
   if (!posResult.ok || !dashboardResult.ok || !suppliersResult.ok) return null;
 
   const dashboard: DashboardResponse = dashboardResult.body;
-  let bom = currentBom;
-  if (role === 'Merchandiser') {
-    const bomResult = await getBom('PO #409');
-    if (!bomResult.ok) return null;
-    bom = mergeBom('PO #409', bomResult.body, currentBom.length ? currentBom : PO409_BOM);
+  const bomByPo: Record<string, BomItem[]> = {};
+  if (role !== 'Buying House') {
+    const targetPo = selectedPoNumber || 'PO #409';
+    const bomResult = await getBom(targetPo);
+    if (bomResult.ok && bomResult.body.items.length > 0) {
+      bomByPo[targetPo] = mergeBom(targetPo, bomResult.body, targetPo === 'PO #409' && currentBom.length ? currentBom : PO409_BOM);
+    }
+    if (targetPo !== 'PO #409') {
+      const bom409 = await getBom('PO #409');
+      if (bom409.ok && bom409.body.items.length > 0) {
+        bomByPo['PO #409'] = mergeBom('PO #409', bom409.body, currentBom.length ? currentBom : PO409_BOM);
+      }
+    }
   } else {
-    bom = yarnOnHandFromDeficit(dashboard.yarn_deficit_kg, currentBom.length ? currentBom : PO409_BOM);
+    bomByPo['PO #409'] = yarnOnHandFromDeficit(dashboard.yarn_deficit_kg, currentBom.length ? currentBom : PO409_BOM);
   }
 
   let approvals: ApprovalDraft[] = [];
   let approvalVersions: Record<string, number> = {};
+  let pendingStockAdjustments: StockLedgerEventApi[] = [];
   if (role !== 'Buying House') {
-    const approvalResult = await listApprovals();
+    const [approvalResult, adjResult] = await Promise.all([
+      listApprovals(),
+      listStockAdjustments('pending_approval'),
+    ]);
     if (!approvalResult.ok) return null;
     const mapped = mapApprovals(approvalResult.body.approvals);
     approvals = mapped.approvals;
     approvalVersions = mapped.versions;
+    if (adjResult.ok) {
+      pendingStockAdjustments = adjResult.body.adjustments;
+    }
   }
 
   const metrics = suppliersResult.body.metrics;
+  const isSynthetic =
+    Boolean(suppliersResult.body.synthetic_demo_cohort) ||
+    Boolean(metrics?.synthetic_demo_cohort) ||
+    suppliersResult.body.data_source === 'synthetic_demo_history';
   const modelNote = metrics
-    ? `${suppliersResult.body.data_source ?? 'supplier history'} · metrics sufficient: ${metrics.sufficient ? 'yes' : 'no'}`
+    ? `${isSynthetic ? 'synthetic demo cohort' : suppliersResult.body.data_source ?? 'supplier history'} · metrics sufficient: ${metrics.sufficient ? 'yes' : 'no'}`
     : suppliersResult.body.model_engine;
 
   return {
     pos: mapPurchaseOrders(posResult.body as Array<FactoryPo | BuyingHousePo>),
-    bomByPo: { 'PO #409': bom },
+    bomByPo,
     approvals,
     approvalVersions,
+    pendingStockAdjustments,
     deficitKg: dashboard.yarn_deficit_kg,
     suppliers: mapSuppliers(suppliersResult.body),
     featureImportance: suppliersResult.body.feature_importance,
     modelNote,
+    syntheticDemoCohort: isSynthetic,
   };
 }

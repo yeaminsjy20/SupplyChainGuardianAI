@@ -52,7 +52,7 @@ Please confirm waiver approval so our compliance team can finalize the UD amendm
     financialSummary: 'Protects $28,000 air-freight exposure; zero unit price change to buyer.',
     buyingHouseSummary: 'Zero unit price change to buyer; vessel cut-off protected.',
     requiresPriceMasking: false,
-    requiresMdApproval: false,
+    requiresMdApproval: true,
   },
   {
     id: 'apr-ud',

@@ -11,6 +11,8 @@ export interface BomItem {
   fixedRequired?: number;
   onHand: number;
   allocated: number;
+  inventoryRev?: number;
+  pendingAdjustments?: number;
   unitPriceUsd: number;
   cmImpactUsd: number;
 }

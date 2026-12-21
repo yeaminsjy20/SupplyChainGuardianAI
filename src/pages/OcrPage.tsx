@@ -331,7 +331,7 @@ export const OcrPage: React.FC = () => {
           <div className="flex items-center justify-between border-b border-amber-200 pb-3 mb-4">
             <div>
               <span className="text-[11px] font-bold uppercase tracking-wider text-amber-800">
-                Simulated Scanned Paper Challan
+                {state.language === 'bn' ? 'সিমুলেটেড স্ক্যান করা পেপার চালান' : 'Simulated Scanned Paper Challan'}
               </span>
               <h3 className="text-base font-bold text-slate-900 mt-0.5">
                 {selectedSample.supplierBangla}
@@ -387,7 +387,7 @@ export const OcrPage: React.FC = () => {
             <div className="rounded-lg bg-teal-50 border border-teal-200 p-3 flex items-center justify-between gap-2 text-xs">
               <div className="flex items-center gap-2 text-teal-900 font-medium">
                 <Sparkles className="w-4 h-4 text-teal-600 shrink-0" />
-                <span>Bangla Numeral Normalization:</span>
+                <span>{state.language === 'bn' ? 'বাংলা সংখ্যার রূপান্তর:' : 'Bangla Numeral Normalization:'}</span>
               </div>
               <span className="font-mono font-bold text-teal-900 bg-white px-2 py-1 rounded border border-teal-200">
                 {selectedSample.banglaQtyRaw.split(' ')[0]} →{' '}
@@ -401,17 +401,19 @@ export const OcrPage: React.FC = () => {
         <Card>
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-sm font-bold text-slate-900">
-              Extracted Structured Fields (Editable)
+              {state.language === 'bn'
+                ? 'সংগ্রহীত তথ্য (সম্পাদনাযোগ্য)'
+                : 'Extracted Structured Fields (Editable)'}
             </h3>
             {stage < 3 ? (
-              <Badge variant="teal">Extracting...</Badge>
+              <Badge variant="teal">{state.language === 'bn' ? 'তথ্য সংগ্রহ হচ্ছে...' : 'Extracting...'}</Badge>
             ) : mathPasses ? (
               <Badge variant="green" icon={<CheckCircle2 className="w-3.5 h-3.5" />}>
-                Math Gate Passed
+                {state.language === 'bn' ? 'গণিত যাচাই উত্তীর্ণ' : 'Math Gate Passed'}
               </Badge>
             ) : (
               <Badge variant="red" icon={<AlertOctagon className="w-3.5 h-3.5" />}>
-                Math Mismatch Detected
+                {state.language === 'bn' ? 'হিসাবে গরমিল পাওয়া গেছে' : 'Math Mismatch Detected'}
               </Badge>
             )}
           </div>
@@ -440,7 +442,7 @@ export const OcrPage: React.FC = () => {
               <>
             <div>
               <label htmlFor="ocr-po" className="block text-xs font-semibold text-slate-700 mb-1">
-                PO Reference
+                {state.language === 'bn' ? 'পিও রেফারেন্স' : 'PO Reference'}
               </label>
               <input
                 id="ocr-po"
@@ -454,7 +456,7 @@ export const OcrPage: React.FC = () => {
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div>
                 <label htmlFor="ocr-qty" className="block text-xs font-semibold text-slate-700 mb-1">
-                  Qty ({selectedSample.unit})
+                  {state.language === 'bn' ? `পরিমাণ (${selectedSample.unit})` : `Qty (${selectedSample.unit})`}
                 </label>
                 <input
                   id="ocr-qty"
