@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>SupplyChain Guardian AI — REST API Documentation (Swagger UI)</title>
+    <link
+      rel="stylesheet"
+      href="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui.css"
+    />
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: #f8fafc;
+        color: #0f172a;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      }
+      .guardian-header {
+        background: #0f172a;
+        color: #f8fafc;
+        border-bottom: 1px solid #1e293b;
+        padding: 14px 24px;
+        position: sticky;
+        top: 0;
+        z-index: 100;
+      }
+      .guardian-header-inner {
+        max-width: 1400px;
+        margin: 0 auto;
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 12px;
+      }
+      .guardian-brand {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 10px;
+      }
+      .guardian-title {
+        font-size: 16px;
+        font-weight: 600;
+        margin: 0;
+        letter-spacing: -0.01em;
+      }
+      .guardian-badge {
+        display: inline-flex;
+        align-items: center;
+        font-size: 12px;
+        font-weight: 500;
+        padding: 3px 10px;
+        border-radius: 999px;
+        background: rgba(16, 185, 129, 0.16);
+        color: #6ee7b7;
+        border: 1px solid rgba(16, 185, 129, 0.35);
+      }
+      .guardian-actions {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 8px;
+      }
+      .guardian-btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 6px;
+        font-size: 12px;
+        font-weight: 500;
+        padding: 7px 12px;
+        border-radius: 8px;
+        text-decoration: none;
+        border: 1px solid #334155;
+        background: #1e293b;
+        color: #f8fafc;
+        transition: background 0.15s ease, border-color 0.15s ease;
+      }
+      .guardian-btn:hover {
+        background: #334155;
+        border-color: #475569;
+      }
+      .guardian-btn-primary {
+        background: #4f46e5;
+        border-color: #6366f1;
+      }
+      .guardian-btn-primary:hover {
+        background: #4338ca;
+      }
+      #swagger-ui {
+        max-width: 1400px;
+        margin: 0 auto 48px;
+        padding: 16px 24px 0;
+      }
+      .swagger-ui .topbar {
+        display: none;
+      }
+    </style>
+  </head>
+  <body>
+    <header class="guardian-header">
+      <div class="guardian-header-inner">
+        <div class="guardian-brand">
+          <h1 class="guardian-title">SupplyChain Guardian AI — REST API Documentation</h1>
+          <span class="guardian-badge">OpenAPI 3.1.0 · 32 endpoints · 10 groups</span>
+        </div>
+        <nav class="guardian-actions">
+          <a class="guardian-btn" href="./openapi.json" download="openapi.json">
+            Download openapi.json
+          </a>
+          <a class="guardian-btn" href="./openapi.yaml" download="openapi.yaml">
+            Download openapi.yaml
+          </a>
+          <a
+            class="guardian-btn guardian-btn-primary"
+            href="https://supplychainguardian.vercel.app"
+            target="_blank"
+            rel="noreferrer"
+          >
+            Open Main App ↗
+          </a>
+        </nav>
+      </div>
+    </header>
+
+    <main id="swagger-ui"></main>
+
+    <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-bundle.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/swagger-ui-dist@5/swagger-ui-standalone-preset.js"></script>
+    <script>
+      window.addEventListener("load", () => {
+        window.ui = SwaggerUIBundle({
+          url: "./openapi.json",
+          dom_id: "#swagger-ui",
+          deepLinking: true,
+          docExpansion: "list",
+          defaultModelsExpandDepth: 1,
+          filter: true,
+          persistAuthorization: true,
+          presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
+          layout: "StandaloneLayout",
+        });
+      });
+    </script>
+  </body>
+</html>

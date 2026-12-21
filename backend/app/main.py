@@ -62,9 +62,70 @@ Qty = Annotated[float, Field(gt=0.0, le=100_000_000.0, allow_inf_nan=False)]
 ADJ_AUTO_KG = 200
 ADJ_AUTO_PCT = 0.05
 
+OPENAPI_TAGS = [
+    {
+        "name": "Health & Demo",
+        "description": "Liveness/readiness probes and sandbox database reset for live demos.",
+    },
+    {
+        "name": "Authentication",
+        "description": "Issues role-scoped JWT Bearer tokens (`Merchandiser`, `Factory MD`, `Buying House`).",
+    },
+    {
+        "name": "Dashboard",
+        "description": "KPI aggregation endpoint with automatic Buying House privacy masking (`Buyer-EU-07`).",
+    },
+    {
+        "name": "Purchase Orders",
+        "description": "Zero-ERP purchase order listing, manual creation, and CSV bulk import with formula-injection sanitization.",
+    },
+    {
+        "name": "BOM & Inventory Ledger",
+        "description": "Bill of Materials tracking, optimistic-locked stock updates, append-only ledger events, MD approval queue, and reconciliation.",
+    },
+    {
+        "name": "OCR Challans",
+        "description": "Bangla/English delivery challan OCR (PNG/JPEG/PDF), manual field review, Decimal math gate, and atomic ledger commit.",
+    },
+    {
+        "name": "Switch Optimizer",
+        "description": "Constrained SciPy MILP mill-switch simulation, decision persistence, MOQ surplus reallocation, and draft generation.",
+    },
+    {
+        "name": "Suppliers & ML Risk",
+        "description": "XGBoost supplier delay risk scoring (with cold-start fallback) and k-anonymous industry benchmarks.",
+    },
+    {
+        "name": "Contract Copilot",
+        "description": "RBAC-scoped ChromaDB RAG + parameterized ORM copilot with pre-LLM PII/price redaction.",
+    },
+    {
+        "name": "Approvals & Audit",
+        "description": "Human-in-the-loop approval drafts, MD-only spend sign-off, SHA-256 hash-chain audit verification, and ReportLab PDF export.",
+    },
+]
+
+APP_DESCRIPTION = """
+Predictive supply-chain control tower, Zero-ERP Excel/CSV overlay, and contract copilot for **Bangladesh RMG export factories** (*Aethermind 2026 — Track 2.5, Team AlterEGO*).
+
+### Authentication & RBAC
+Most endpoints require a **JWT Bearer token** obtained via `POST /api/v1/auth/demo-switch` (when `DEMO_MODE=true`).
+Pass the token in the header: `Authorization: Bearer <access_token>`.
+
+| Role | Scope & Access |
+| :--- | :--- |
+| **`Merchandiser`** | Full factory PO, BOM, OCR challan intake, Switch Optimizer, Copilot, and draft creation. |
+| **`Factory MD`** | Executive approval sign-off, demo reset, large stock adjustment decisions, and audit verification. |
+| **`Buying House`** | Strictly scoped to `Buyer-EU-07` via SQLAlchemy hooks & Pydantic allowlists — **zero pricing, CM, or air-freight fields are ever returned**. |
+"""
+
 app = FastAPI(
     title=settings.app_name,
+    description=APP_DESCRIPTION,
     version="2.0.0",
+    contact={"name": "Team AlterEGO — Aethermind 2026 (BUCC)", "url": "https://github.com/yeaminsjy20/SupplyChainGuardianAI"},
+    license_info={"name": "MIT License", "url": "https://opensource.org/licenses/MIT"},
+    openapi_tags=OPENAPI_TAGS,
     docs_url="/docs" if settings.demo_mode else None,
     redoc_url="/redoc" if settings.demo_mode else None,
     openapi_url="/openapi.json" if settings.demo_mode else None,
@@ -120,7 +181,15 @@ async def security_headers_middleware(request: Request, call_next):
     resp.headers["X-Content-Type-Options"] = "nosniff"
     resp.headers["X-Frame-Options"] = "DENY"
     resp.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
-    resp.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
+    if request.url.path in ("/docs", "/docs/oauth2-redirect", "/redoc"):
+        resp.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "style-src 'self' 'unsafe-inline' https://cdn.jsdelivr.net; "
+            "img-src 'self' data: https://fastapi.tiangolo.com;"
+        )
+    else:
+        resp.headers["Content-Security-Policy"] = "default-src 'none'; frame-ancestors 'none'"
     if request.url.path.startswith(settings.api_prefix):
         resp.headers["Cache-Control"] = "no-store"
     if request.headers.get("x-forwarded-proto") == "https":
@@ -138,12 +207,22 @@ def on_startup():
 
 
 # --- Health Probes ---
-@app.get(f"{settings.api_prefix}/health")
+@app.get(
+    f"{settings.api_prefix}/health",
+    tags=["Health & Demo"],
+    summary="Liveness probe",
+    description="Returns basic service health metadata. No authentication required.",
+)
 def health():
     return {"status": "ok", "service": settings.app_name, "version": "2.0.0"}
 
 
-@app.get(f"{settings.api_prefix}/health/ready")
+@app.get(
+    f"{settings.api_prefix}/health/ready",
+    tags=["Health & Demo"],
+    summary="Readiness probe",
+    description="Checks database seed count, ChromaDB RAG chunk count, XGBoost model load state, Tesseract languages, and optimizer availability. No authentication required.",
+)
 def health_ready():
     with scoped_session() as db:
         po_count = db.query(PurchaseOrder).execution_options(bypass_tenant_scope=True).count()
@@ -170,7 +249,12 @@ def health_ready():
     }
 
 
-@app.post(f"{settings.api_prefix}/demo/reset")
+@app.post(
+    f"{settings.api_prefix}/demo/reset",
+    tags=["Health & Demo"],
+    summary="Reset demo sandbox database",
+    description="Resets the active sandbox factory database back to the canonical scenario. **RBAC:** `Factory MD` only. **Errors:** `401` unauthenticated, `403` wrong role, `404` if `DEMO_MODE=false`.",
+)
 def demo_reset(user: AuthContext = Depends(require_roles("Factory MD"))):
     if not settings.demo_mode:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
@@ -197,7 +281,12 @@ class DemoSwitchRequest(BaseModel):
     factory_id: str | None = None
 
 
-@app.post(f"{settings.api_prefix}/auth/demo-switch")
+@app.post(
+    f"{settings.api_prefix}/auth/demo-switch",
+    tags=["Authentication"],
+    summary="Issue demo JWT Bearer token for a role",
+    description="Generates a short-lived HS256 JWT bound to the sandbox demo factory for one of `Merchandiser`, `Factory MD`, or `Buying House` (scoped to `Buyer-EU-07`). **Errors:** `400` invalid role, `404` if `DEMO_MODE=false`, `429` rate limit exceeded.",
+)
 def auth_demo_switch(req: DemoSwitchRequest, request: Request):
     if not settings.demo_mode:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not found")
@@ -222,7 +311,12 @@ def auth_demo_switch(req: DemoSwitchRequest, request: Request):
 
 
 # --- Dashboard (S4: buyer-scoped yarn deficit aggregation) ---
-@app.get(f"{settings.api_prefix}/dashboard")
+@app.get(
+    f"{settings.api_prefix}/dashboard",
+    tags=["Dashboard"],
+    summary="Get dashboard KPI summary",
+    description="Aggregates active/at-risk PO counts, yarn deficit, and air-freight risk. **RBAC:** Any authenticated role. For `Buying House`, `air_freight_risk_usd` is masked to `null` (`privacy_masked: true`) and scoped to `Buyer-EU-07`. **Errors:** `401` unauthenticated.",
+)
 def get_dashboard(user: AuthContext = Depends(get_current_user)):
     with scoped_session(user.factory_id, user.buyer_scope_id) as db:
         pos = db.query(PurchaseOrder).all()
@@ -267,7 +361,12 @@ def get_dashboard(user: AuthContext = Depends(get_current_user)):
 
 
 # --- Purchase Orders (S1 + S4: Buying House uses strict allowlist & buyer_scope_id) ---
-@app.get(f"{settings.api_prefix}/pos")
+@app.get(
+    f"{settings.api_prefix}/pos",
+    tags=["Purchase Orders"],
+    summary="List purchase orders",
+    description="Returns tenant-scoped POs. **RBAC:** Any authenticated role. `Buying House` responses use `BuyingHousePoOut` allowlist (scoped to `Buyer-EU-07`, zero pricing/CM/air-freight fields). **Errors:** `401` unauthenticated.",
+)
 def list_pos(user: AuthContext = Depends(get_current_user)):
     with scoped_session(user.factory_id, user.buyer_scope_id) as db:
         pos = db.query(PurchaseOrder).all()
@@ -331,7 +430,13 @@ class CreatePoRequest(BaseModel):
     notes: str = Field(default="", max_length=500)
 
 
-@app.post(f"{settings.api_prefix}/pos", status_code=201)
+@app.post(
+    f"{settings.api_prefix}/pos",
+    status_code=201,
+    tags=["Purchase Orders"],
+    summary="Create a purchase order",
+    description="Creates a new PO and its primary yarn BOM line with spreadsheet formula-injection sanitization and optional opening stock ledger event. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `409` duplicate PO number, `422` validation error.",
+)
 def create_po(
     req: CreatePoRequest,
     user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
@@ -432,7 +537,12 @@ def _parse_finite_float(raw: str | None, field: str, default: float, min_val: fl
     return val
 
 
-@app.post(f"{settings.api_prefix}/pos/import-csv")
+@app.post(
+    f"{settings.api_prefix}/pos/import-csv",
+    tags=["Purchase Orders"],
+    summary="Bulk import POs from CSV",
+    description="Uploads a CSV sheet of POs for Zero-ERP onboarding with formula-injection sanitization and SHA-256 audit logging. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `400`/`422` invalid CSV.",
+)
 async def import_pos_csv(
     file: UploadFile = File(...),
     user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
@@ -624,7 +734,12 @@ def _po_yarn_deficit(db, po_number: str) -> tuple[BomItem, int]:
 
 
 # --- BOM (Merchandiser & Factory MD) ---
-@app.get(f"{settings.api_prefix}/bom/{{po_number}}")
+@app.get(
+    f"{settings.api_prefix}/bom/{{po_number}}",
+    tags=["BOM & Inventory Ledger"],
+    summary="Get BOM items for a PO",
+    description="Returns BOM line items, computed yarn deficit, inventory revisions, and pending stock adjustment counts for `po_number`. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `404` PO not found.",
+)
 def get_bom(po_number: str, user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD"))):
     with scoped_session(user.factory_id) as db:
         items = db.query(BomItem).filter(BomItem.po_number == po_number).all()
@@ -667,7 +782,12 @@ class PatchBomItemRequest(BaseModel):
     wastage_pct: Annotated[float, Field(ge=0.0, le=40.0, allow_inf_nan=False)]
 
 
-@app.patch(f"{settings.api_prefix}/bom/{{po_number}}/items/{{item_id}}")
+@app.patch(
+    f"{settings.api_prefix}/bom/{{po_number}}/items/{{item_id}}",
+    tags=["BOM & Inventory Ledger"],
+    summary="Update a BOM item",
+    description="Updates BOM parameters (e.g., wastage, allocation) with optimistic concurrency checks. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `404`, `409` revision conflict, `422`.",
+)
 def patch_bom_item(
     po_number: str,
     item_id: str,
@@ -750,7 +870,12 @@ def _serialize_ledger_event(ev: StockLedgerEvent) -> dict:
     }
 
 
-@app.post(f"{settings.api_prefix}/bom/{{po_number}}/items/{{item_id}}/adjust")
+@app.post(
+    f"{settings.api_prefix}/bom/{{po_number}}/items/{{item_id}}/adjust",
+    tags=["BOM & Inventory Ledger"],
+    summary="Adjust BOM stock quantity",
+    description="Records an inventory adjustment event on the append-only stock ledger. Adjustments exceeding thresholds (`200 kg` or `5%`) enter `pending_approval` for `Factory MD` sign-off. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `404`, `409`, `422`.",
+)
 def adjust_stock_item(
     po_number: str,
     item_id: str,
@@ -884,7 +1009,12 @@ def adjust_stock_item(
         }
 
 
-@app.get(f"{settings.api_prefix}/bom/{{po_number}}/ledger")
+@app.get(
+    f"{settings.api_prefix}/bom/{{po_number}}/ledger",
+    tags=["BOM & Inventory Ledger"],
+    summary="Get stock ledger history for a PO",
+    description="Lists append-only `StockLedgerEvent` entries for a PO (optionally filtered by `item_id` and `limit`). **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`.",
+)
 def get_bom_ledger(
     po_number: str,
     item_id: str | None = None,
@@ -900,7 +1030,12 @@ def get_bom_ledger(
         return {"po_number": po_number, "events": [_serialize_ledger_event(r) for r in rows]}
 
 
-@app.get(f"{settings.api_prefix}/stock-adjustments")
+@app.get(
+    f"{settings.api_prefix}/stock-adjustments",
+    tags=["BOM & Inventory Ledger"],
+    summary="List stock adjustment requests",
+    description="Returns stock adjustment ledger events filtered by status (default: `pending_approval`). **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`.",
+)
 def list_stock_adjustments(
     status_filter: str = "pending_approval",
     user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
@@ -918,7 +1053,12 @@ class DecideStockAdjustmentRequest(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
-@app.post(f"{settings.api_prefix}/stock-adjustments/{{event_id}}/decide")
+@app.post(
+    f"{settings.api_prefix}/stock-adjustments/{{event_id}}/decide",
+    tags=["BOM & Inventory Ledger"],
+    summary="Approve or reject a pending stock adjustment",
+    description="Executes `Factory MD` sign-off on a pending stock adjustment event and updates BOM on-hand stock atomically if approved. **RBAC:** `Factory MD` only. **Errors:** `401`, `403`, `404`, `409` already decided, `422`.",
+)
 def decide_stock_adjustment(
     event_id: str,
     req: DecideStockAdjustmentRequest,
@@ -975,7 +1115,12 @@ def decide_stock_adjustment(
         }
 
 
-@app.get(f"{settings.api_prefix}/bom/{{po_number}}/reconcile")
+@app.get(
+    f"{settings.api_prefix}/bom/{{po_number}}/reconcile",
+    tags=["BOM & Inventory Ledger"],
+    summary="Reconcile BOM stock against ledger",
+    description="Replays all approved stock ledger events for a PO and compares against current `on_hand` quantities to detect drift. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `404`.",
+)
 def reconcile_bom_ledger(
     po_number: str,
     user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
@@ -1105,7 +1250,12 @@ class ChallanExtractRequest(BaseModel):
     unit: str = Field(default="kg", max_length=16)
 
 
-@app.post(f"{settings.api_prefix}/ocr/challans/extract")
+@app.post(
+    f"{settings.api_prefix}/ocr/challans/extract",
+    tags=["OCR Challans"],
+    summary="Extract challan fields from text/JSON payload",
+    description="Runs structured extraction, Bangla numeral normalization (`০-৯`), and strict `Decimal` math verification on a challan payload. **RBAC:** `Merchandiser` only. **Errors:** `401`, `403`, `422` math mismatch/validation error.",
+)
 def extract_challan_json(
     req: ChallanExtractRequest,
     user: AuthContext = Depends(require_roles("Merchandiser")),
@@ -1140,7 +1290,12 @@ def extract_challan_json(
     return {"id": challan_id, "needs_review": not res["math_gate_passed"], **res}
 
 
-@app.post(f"{settings.api_prefix}/ocr/challans")
+@app.post(
+    f"{settings.api_prefix}/ocr/challans",
+    tags=["OCR Challans"],
+    summary="Upload challan image or PDF for OCR",
+    description="Accepts PNG, JPEG, or PDF (page 1 rasterized at 220 DPI via PyMuPDF), applies OpenCV CLAHE + deskew + Tesseract (`ben+eng`), normalizes Bangla numerals, and saves a review record. **RBAC:** `Merchandiser` only. **Errors:** `401`, `403`, `400`/`415`/`422` invalid file or math mismatch.",
+)
 async def upload_challan_file(
     file: UploadFile | None = File(default=None),
     challan_no: str | None = Form(default=None),
@@ -1231,7 +1386,12 @@ class PatchChallanReviewRequest(BaseModel):
     total_usd: Qty
 
 
-@app.patch(f"{settings.api_prefix}/ocr/challans/{{challan_id}}")
+@app.patch(
+    f"{settings.api_prefix}/ocr/challans/{{challan_id}}",
+    tags=["OCR Challans"],
+    summary="Review or correct OCR challan fields",
+    description="Allows human-in-the-loop correction of OCR-extracted challan fields before ledger commit and re-runs the `Decimal` math gate. **RBAC:** `Merchandiser` only. **Errors:** `401`, `403`, `404`, `409` already committed, `422` math mismatch.",
+)
 def review_challan_fields(
     challan_id: str,
     body: PatchChallanReviewRequest,
@@ -1277,7 +1437,12 @@ class CommitChallanRequest(BaseModel):
     total_usd: Qty | None = None
 
 
-@app.post(f"{settings.api_prefix}/ocr/challans/{{challan_id}}/commit")
+@app.post(
+    f"{settings.api_prefix}/ocr/challans/{{challan_id}}/commit",
+    tags=["OCR Challans"],
+    summary="Commit verified challan to stock ledger",
+    description="Atomically commits a verified challan to the BOM stock ledger and audit log. **RBAC:** `Merchandiser` only. **Errors:** `401`, `403`, `404`, `409` duplicate/replay commit, `422` math gate failure.",
+)
 def commit_challan(
     challan_id: str,
     body: CommitChallanRequest | None = None,
@@ -1422,7 +1587,12 @@ class SwitchSimulateRequest(BaseModel):
     km: Annotated[float, Field(ge=0.0, le=100_000.0, allow_inf_nan=False)] = 7500.0
 
 
-@app.post(f"{settings.api_prefix}/switch/simulate")
+@app.post(
+    f"{settings.api_prefix}/switch/simulate",
+    tags=["Switch Optimizer"],
+    summary="Simulate mill-switch vs air-freight options",
+    description="Runs constrained SciPy MILP / deterministic switch evaluation comparing air-freight penalty, alternate mill unit cost, MOQ buffer, and estimated CO₂e avoided. **RBAC:** Any authenticated role (pricing masked for `Buying House`). **Errors:** `401`, `422`.",
+)
 def simulate_switch(req: SwitchSimulateRequest, user: AuthContext = Depends(get_current_user)):
     res = evaluate_switch(
         deficit_kg=req.deficit_kg,
@@ -1492,7 +1662,12 @@ def _is_decision_stale(db, dec: SwitchDecision) -> tuple[bool, int, int]:
     return cur_on_hand != dec.inventory_revision, dec.inventory_revision, cur_on_hand
 
 
-@app.post(f"{settings.api_prefix}/switch/decisions")
+@app.post(
+    f"{settings.api_prefix}/switch/decisions",
+    tags=["Switch Optimizer"],
+    summary="Persist a switch decision",
+    description="Saves the selected mill-switch plan to the database and appends a SHA-256 audit log entry. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `409`, `422`.",
+)
 def save_switch_decision(
     req: SaveSwitchDecisionRequest,
     user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
@@ -1600,7 +1775,12 @@ class ReallocateMoqRequest(BaseModel):
     kg: int = Field(..., gt=0)
 
 
-@app.post(f"{settings.api_prefix}/switch/reallocate")
+@app.post(
+    f"{settings.api_prefix}/switch/reallocate",
+    tags=["Switch Optimizer"],
+    summary="Reallocate MOQ surplus to a secondary PO",
+    description="Transfers excess MOQ yarn buffer from a primary switch decision onto a secondary PO (e.g., `PO #412`) with ledger and audit updates. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `404`, `409`, `422`.",
+)
 def reallocate_moq_surplus(
     req: ReallocateMoqRequest,
     user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
@@ -1684,7 +1864,12 @@ def reallocate_moq_surplus(
         }
 
 
-@app.post(f"{settings.api_prefix}/switch/decisions/{{decision_id}}/drafts")
+@app.post(
+    f"{settings.api_prefix}/switch/decisions/{{decision_id}}/drafts",
+    tags=["Switch Optimizer"],
+    summary="Generate approval drafts from a switch decision",
+    description="Creates human-in-the-loop approval drafts (buyer mill-waiver, alternate mill PO, spend approval) linked to `decision_id`. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `404`, `409`.",
+)
 def generate_drafts_from_decision(
     decision_id: str,
     user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
@@ -1802,7 +1987,12 @@ def generate_drafts_from_decision(
 
 
 # --- Suppliers (XGBoost + Cold-Start + k >= 5 Benchmarks + S-4 Buying House Redaction) ---
-@app.get(f"{settings.api_prefix}/suppliers")
+@app.get(
+    f"{settings.api_prefix}/suppliers",
+    tags=["Suppliers & ML Risk"],
+    summary="List suppliers with XGBoost delay risk scores",
+    description="Scores active suppliers using the trained XGBoost delay classifier (`delay_xgb.json`) with cold-start fallback for new vendors (`<60d`). **RBAC:** Any authenticated role (`Buying House` receives privacy-masked `BuyingHouseSupplierOut`). **Errors:** `401`.",
+)
 def get_suppliers(user: AuthContext = Depends(get_current_user)):
     with scoped_session(user.factory_id, user.buyer_scope_id) as db:
         result = score_suppliers_xgboost(db, user.factory_id)
@@ -1832,7 +2022,12 @@ def get_suppliers(user: AuthContext = Depends(get_current_user)):
         return result
 
 
-@app.get(f"{settings.api_prefix}/suppliers/{{global_supplier_key}}/benchmarks")
+@app.get(
+    f"{settings.api_prefix}/suppliers/{{global_supplier_key}}/benchmarks",
+    tags=["Suppliers & ML Risk"],
+    summary="Get k-anonymous supplier benchmarks",
+    description="Returns aggregated cross-factory OTIF/lead-time benchmarks suppressed when cohort size `< K_ANONYMITY_MIN` (5). **RBAC:** Any authenticated role. **Errors:** `401`, `404`.",
+)
 def get_supplier_benchmarks(global_supplier_key: str, user: AuthContext = Depends(get_current_user)):
     with scoped_session(user.factory_id) as db:
         return get_k_anonymous_benchmarks(db, global_supplier_key)
@@ -1843,7 +2038,12 @@ class CopilotQueryRequest(BaseModel):
     query: str = Field(..., min_length=1, max_length=500)
 
 
-@app.post(f"{settings.api_prefix}/copilot/query")
+@app.post(
+    f"{settings.api_prefix}/copilot/query",
+    tags=["Contract Copilot"],
+    summary="Query the SQL & Contract RAG Copilot",
+    description="Answers natural-language questions over factory POs and contract clauses using parameterized ORM queries, RBAC-scoped ChromaDB retrieval, pre-LLM PII/price redaction, and fail-closed `OUT_OF_SCOPE` refusal. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `422`, `429`.",
+)
 def query_copilot(
     req: CopilotQueryRequest,
     user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
@@ -1854,7 +2054,12 @@ def query_copilot(
 
 
 # --- Audit Trail Verification (S-14) ---
-@app.get(f"{settings.api_prefix}/audit")
+@app.get(
+    f"{settings.api_prefix}/audit",
+    tags=["Approvals & Audit"],
+    summary="List immutable audit log records",
+    description="Returns tenant-scoped audit log entries ordered newest first (default `limit=100`). **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`.",
+)
 def list_audit_logs(
     limit: int = 100,
     user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD")),
@@ -1886,7 +2091,12 @@ def list_audit_logs(
         }
 
 
-@app.get(f"{settings.api_prefix}/audit/verify")
+@app.get(
+    f"{settings.api_prefix}/audit/verify",
+    tags=["Approvals & Audit"],
+    summary="Verify SHA-256 audit hash chain",
+    description="Recomputes the SHA-256 chain across all audit records for the active factory and reports integrity status. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`.",
+)
 def verify_audit(user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD"))):
     with scoped_session(user.factory_id) as db:
         return verify_audit_chain(db, user.factory_id)
@@ -1928,7 +2138,12 @@ def _serialize_approval(d: ApprovalDraftRecord) -> dict:
     }
 
 
-@app.get(f"{settings.api_prefix}/approvals")
+@app.get(
+    f"{settings.api_prefix}/approvals",
+    tags=["Approvals & Audit"],
+    summary="List approval drafts",
+    description="Returns all pending, approved, rejected, and changes-requested approval drafts for the factory. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`.",
+)
 def list_approvals(user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD"))):
     with scoped_session(user.factory_id) as db:
         drafts = db.query(ApprovalDraftRecord).all()
@@ -1941,7 +2156,12 @@ class PatchApprovalRequest(BaseModel):
     version: int = Field(..., ge=1)
 
 
-@app.patch(f"{settings.api_prefix}/approvals/{{draft_id}}")
+@app.patch(
+    f"{settings.api_prefix}/approvals/{{draft_id}}",
+    tags=["Approvals & Audit"],
+    summary="Edit an approval draft",
+    description="Updates mutable fields (e.g., notes, message body) on an approval draft prior to final decision. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `404`, `409` locked/decided.",
+)
 def patch_approval(
     draft_id: str,
     req: PatchApprovalRequest,
@@ -1980,7 +2200,12 @@ class DecideApprovalRequest(BaseModel):
     version: int = Field(..., ge=1)
 
 
-@app.post(f"{settings.api_prefix}/approvals/{{draft_id}}/decide")
+@app.post(
+    f"{settings.api_prefix}/approvals/{{draft_id}}/decide",
+    tags=["Approvals & Audit"],
+    summary="Approve, reject, or request changes on a draft",
+    description="Records an approval decision and appends to the SHA-256 audit chain. Spend-authorizing drafts require **`Factory MD`**. **RBAC:** `Merchandiser`, `Factory MD` (MD-only for spend lock). **Errors:** `401`, `403`, `404`, `409`, `422`.",
+)
 def decide_approval(
     draft_id: str,
     req: DecideApprovalRequest,
@@ -2079,7 +2304,12 @@ def decide_approval(
         }
 
 
-@app.get(f"{settings.api_prefix}/approvals/{{draft_id}}/pdf")
+@app.get(
+    f"{settings.api_prefix}/approvals/{{draft_id}}/pdf",
+    tags=["Approvals & Audit"],
+    summary="Export Buyer Mill-Waiver & Carbon PDF",
+    description="Generates a downloadable ReportLab PDF containing the Buyer Mill-Waiver and estimated UN SDG 9.4 avoided air-freight CO₂e emissions. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `404`.",
+)
 def export_approval_pdf(draft_id: str, user: AuthContext = Depends(require_roles("Merchandiser", "Factory MD"))):
     with scoped_session(user.factory_id) as db:
         draft = db.query(ApprovalDraftRecord).filter(ApprovalDraftRecord.id == draft_id).first()

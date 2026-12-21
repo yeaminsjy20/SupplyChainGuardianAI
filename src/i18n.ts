@@ -23,6 +23,7 @@ export interface TranslationDict {
     ocr: string;
     copilot: string;
     approvals: string;
+    apiDocs: string;
   };
   pageTitles: {
     dashboard: string;
@@ -33,6 +34,7 @@ export interface TranslationDict {
     ocr: string;
     copilot: string;
     approvals: string;
+    apiDocs: string;
   };
   kpis: {
     activePos: string;
@@ -95,6 +97,7 @@ export const i18n: Record<Language, TranslationDict> = {
       ocr: 'Challan OCR',
       copilot: 'AI Copilot',
       approvals: 'Approvals',
+      apiDocs: 'API Docs',
     },
     pageTitles: {
       dashboard: 'Dashboard',
@@ -105,6 +108,7 @@ export const i18n: Record<Language, TranslationDict> = {
       ocr: 'Challan Intake & OCR Verification',
       copilot: 'SQL & Contract RAG Copilot',
       approvals: 'Human-in-the-Loop Approvals',
+      apiDocs: 'REST API Documentation',
     },
     kpis: {
       activePos: 'Active POs',
@@ -165,6 +169,7 @@ export const i18n: Record<Language, TranslationDict> = {
       ocr: 'চালান ওসিআর',
       copilot: 'এআই কোপাইলট',
       approvals: 'অনুমোদন',
+      apiDocs: 'এপিআই ডক্স',
     },
     pageTitles: {
       dashboard: 'ড্যাশবোর্ড',
@@ -175,6 +180,7 @@ export const i18n: Record<Language, TranslationDict> = {
       ocr: 'চালান ওসিআর যাচাইকরণ',
       copilot: 'এসকিউএল ও কন্ট্রাক্ট কোপাইলট',
       approvals: 'ম্যানেজার অনুমোদন ও অডিট লগ',
+      apiDocs: 'রেস্ট এপিআই ডকুমেন্টেশন',
     },
     kpis: {
       activePos: 'সক্রিয় পিও',

@@ -1,0 +1,1520 @@
+openapi: 3.1.0
+info:
+  title: SupplyChain Guardian AI
+  description: '
+
+    Predictive supply-chain control tower, Zero-ERP Excel/CSV overlay, and contract copilot for **Bangladesh RMG export factories**
+    (*Aethermind 2026 — Track 2.5, Team AlterEGO*).
+
+
+    ### Authentication & RBAC
+
+    Most endpoints require a **JWT Bearer token** obtained via `POST /api/v1/auth/demo-switch` (when `DEMO_MODE=true`).
+
+    Pass the token in the header: `Authorization: Bearer <access_token>`.
+
+
+    | Role | Scope & Access |
+
+    | :--- | :--- |
+
+    | **`Merchandiser`** | Full factory PO, BOM, OCR challan intake, Switch Optimizer, Copilot, and draft creation. |
+
+    | **`Factory MD`** | Executive approval sign-off, demo reset, large stock adjustment decisions, and audit verification.
+    |
+
+    | **`Buying House`** | Strictly scoped to `Buyer-EU-07` via SQLAlchemy hooks & Pydantic allowlists — **zero pricing, CM,
+    or air-freight fields are ever returned**. |
+
+    '
+  contact:
+    name: Team AlterEGO — Aethermind 2026 (BUCC)
+    url: https://github.com/yeaminsjy20/SupplyChainGuardianAI
+  license:
+    name: MIT License
+    url: https://opensource.org/licenses/MIT
+  version: 2.0.0
+paths:
+  /api/v1/health:
+    get:
+      tags:
+      - Health & Demo
+      summary: Liveness probe
+      description: Returns basic service health metadata. No authentication required.
+      operationId: health_api_v1_health_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+  /api/v1/health/ready:
+    get:
+      tags:
+      - Health & Demo
+      summary: Readiness probe
+      description: Checks database seed count, ChromaDB RAG chunk count, XGBoost model load state, Tesseract languages, and
+        optimizer availability. No authentication required.
+      operationId: health_ready_api_v1_health_ready_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+  /api/v1/demo/reset:
+    post:
+      tags:
+      - Health & Demo
+      summary: Reset demo sandbox database
+      description: Resets the active sandbox factory database back to the canonical scenario. **RBAC:** `Factory MD` only.
+        **Errors:** `401` unauthenticated, `403` wrong role, `404` if `DEMO_MODE=false`.
+      operationId: demo_reset_api_v1_demo_reset_post
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+      security:
+      - HTTPBearer: []
+  /api/v1/auth/demo-switch:
+    post:
+      tags:
+      - Authentication
+      summary: Issue demo JWT Bearer token for a role
+      description: Generates a short-lived HS256 JWT bound to the sandbox demo factory for one of `Merchandiser`, `Factory
+        MD`, or `Buying House` (scoped to `Buyer-EU-07`). **Errors:** `400` invalid role, `404` if `DEMO_MODE=false`, `429`
+        rate limit exceeded.
+      operationId: auth_demo_switch_api_v1_auth_demo_switch_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DemoSwitchRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/dashboard:
+    get:
+      tags:
+      - Dashboard
+      summary: Get dashboard KPI summary
+      description: 'Aggregates active/at-risk PO counts, yarn deficit, and air-freight risk. **RBAC:** Any authenticated role.
+        For `Buying House`, `air_freight_risk_usd` is masked to `null` (`privacy_masked: true`) and scoped to `Buyer-EU-07`.
+        **Errors:** `401` unauthenticated.'
+      operationId: get_dashboard_api_v1_dashboard_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+      security:
+      - HTTPBearer: []
+  /api/v1/pos:
+    get:
+      tags:
+      - Purchase Orders
+      summary: List purchase orders
+      description: Returns tenant-scoped POs. **RBAC:** Any authenticated role. `Buying House` responses use `BuyingHousePoOut`
+        allowlist (scoped to `Buyer-EU-07`, zero pricing/CM/air-freight fields). **Errors:** `401` unauthenticated.
+      operationId: list_pos_api_v1_pos_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+      security:
+      - HTTPBearer: []
+    post:
+      tags:
+      - Purchase Orders
+      summary: Create a purchase order
+      description: Creates a new PO and its primary yarn BOM line with spreadsheet formula-injection sanitization and optional
+        opening stock ledger event. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `409` duplicate PO number,
+        `422` validation error.
+      operationId: create_po_api_v1_pos_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePoRequest'
+        required: true
+      responses:
+        '201':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /api/v1/pos/import-csv:
+    post:
+      tags:
+      - Purchase Orders
+      summary: Bulk import POs from CSV
+      description: Uploads a CSV sheet of POs for Zero-ERP onboarding with formula-injection sanitization and SHA-256 audit
+        logging. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `400`/`422` invalid CSV.
+      operationId: import_pos_csv_api_v1_pos_import_csv_post
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Body_import_pos_csv_api_v1_pos_import_csv_post'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /api/v1/bom/{po_number}:
+    get:
+      tags:
+      - BOM & Inventory Ledger
+      summary: Get BOM items for a PO
+      description: Returns BOM line items, computed yarn deficit, inventory revisions, and pending stock adjustment counts
+        for `po_number`. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `404` PO not found.
+      operationId: get_bom_api_v1_bom__po_number__get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: po_number
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Po Number
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/bom/{po_number}/items/{item_id}:
+    patch:
+      tags:
+      - BOM & Inventory Ledger
+      summary: Update a BOM item
+      description: Updates BOM parameters (e.g., wastage, allocation) with optimistic concurrency checks. **RBAC:** `Merchandiser`,
+        `Factory MD`. **Errors:** `401`, `403`, `404`, `409` revision conflict, `422`.
+      operationId: patch_bom_item_api_v1_bom__po_number__items__item_id__patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: po_number
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Po Number
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Item Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchBomItemRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/bom/{po_number}/items/{item_id}/adjust:
+    post:
+      tags:
+      - BOM & Inventory Ledger
+      summary: Adjust BOM stock quantity
+      description: Records an inventory adjustment event on the append-only stock ledger. Adjustments exceeding thresholds
+        (`200 kg` or `5%`) enter `pending_approval` for `Factory MD` sign-off. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:**
+        `401`, `403`, `404`, `409`, `422`.
+      operationId: adjust_stock_item_api_v1_bom__po_number__items__item_id__adjust_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: po_number
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Po Number
+      - name: item_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Item Id
+      - name: Idempotency-Key
+        in: header
+        required: true
+        schema:
+          type: string
+          minLength: 4
+          maxLength: 64
+          title: Idempotency-Key
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StockAdjustRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/bom/{po_number}/ledger:
+    get:
+      tags:
+      - BOM & Inventory Ledger
+      summary: Get stock ledger history for a PO
+      description: Lists append-only `StockLedgerEvent` entries for a PO (optionally filtered by `item_id` and `limit`). **RBAC:**
+        `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`.
+      operationId: get_bom_ledger_api_v1_bom__po_number__ledger_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: po_number
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Po Number
+      - name: item_id
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Item Id
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 50
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/stock-adjustments:
+    get:
+      tags:
+      - BOM & Inventory Ledger
+      summary: List stock adjustment requests
+      description: 'Returns stock adjustment ledger events filtered by status (default: `pending_approval`). **RBAC:** `Merchandiser`,
+        `Factory MD`. **Errors:** `401`, `403`.'
+      operationId: list_stock_adjustments_api_v1_stock_adjustments_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: status_filter
+        in: query
+        required: false
+        schema:
+          type: string
+          default: pending_approval
+          title: Status Filter
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/stock-adjustments/{event_id}/decide:
+    post:
+      tags:
+      - BOM & Inventory Ledger
+      summary: Approve or reject a pending stock adjustment
+      description: Executes `Factory MD` sign-off on a pending stock adjustment event and updates BOM on-hand stock atomically
+        if approved. **RBAC:** `Factory MD` only. **Errors:** `401`, `403`, `404`, `409` already decided, `422`.
+      operationId: decide_stock_adjustment_api_v1_stock_adjustments__event_id__decide_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: event_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Event Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecideStockAdjustmentRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/bom/{po_number}/reconcile:
+    get:
+      tags:
+      - BOM & Inventory Ledger
+      summary: Reconcile BOM stock against ledger
+      description: Replays all approved stock ledger events for a PO and compares against current `on_hand` quantities to
+        detect drift. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `404`.
+      operationId: reconcile_bom_ledger_api_v1_bom__po_number__reconcile_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: po_number
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Po Number
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/ocr/challans/extract:
+    post:
+      tags:
+      - OCR Challans
+      summary: Extract challan fields from text/JSON payload
+      description: Runs structured extraction, Bangla numeral normalization (`০-৯`), and strict `Decimal` math verification
+        on a challan payload. **RBAC:** `Merchandiser` only. **Errors:** `401`, `403`, `422` math mismatch/validation error.
+      operationId: extract_challan_json_api_v1_ocr_challans_extract_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChallanExtractRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /api/v1/ocr/challans:
+    post:
+      tags:
+      - OCR Challans
+      summary: Upload challan image or PDF for OCR
+      description: Accepts PNG, JPEG, or PDF (page 1 rasterized at 220 DPI via PyMuPDF), applies OpenCV CLAHE + deskew + Tesseract
+        (`ben+eng`), normalizes Bangla numerals, and saves a review record. **RBAC:** `Merchandiser` only. **Errors:** `401`,
+        `403`, `400`/`415`/`422` invalid file or math mismatch.
+      operationId: upload_challan_file_api_v1_ocr_challans_post
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/Body_upload_challan_file_api_v1_ocr_challans_post'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /api/v1/ocr/challans/{challan_id}:
+    patch:
+      tags:
+      - OCR Challans
+      summary: Review or correct OCR challan fields
+      description: Allows human-in-the-loop correction of OCR-extracted challan fields before ledger commit and re-runs the
+        `Decimal` math gate. **RBAC:** `Merchandiser` only. **Errors:** `401`, `403`, `404`, `409` already committed, `422`
+        math mismatch.
+      operationId: review_challan_fields_api_v1_ocr_challans__challan_id__patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: challan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Challan Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchChallanReviewRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/ocr/challans/{challan_id}/commit:
+    post:
+      tags:
+      - OCR Challans
+      summary: Commit verified challan to stock ledger
+      description: Atomically commits a verified challan to the BOM stock ledger and audit log. **RBAC:** `Merchandiser` only.
+        **Errors:** `401`, `403`, `404`, `409` duplicate/replay commit, `422` math gate failure.
+      operationId: commit_challan_api_v1_ocr_challans__challan_id__commit_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: challan_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Challan Id
+      requestBody:
+        content:
+          application/json:
+            schema:
+              anyOf:
+              - $ref: '#/components/schemas/CommitChallanRequest'
+              - type: 'null'
+              title: Body
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/switch/simulate:
+    post:
+      tags:
+      - Switch Optimizer
+      summary: Simulate mill-switch vs air-freight options
+      description: Runs constrained SciPy MILP / deterministic switch evaluation comparing air-freight penalty, alternate
+        mill unit cost, MOQ buffer, and estimated CO₂e avoided. **RBAC:** Any authenticated role (pricing masked for `Buying
+        House`). **Errors:** `401`, `422`.
+      operationId: simulate_switch_api_v1_switch_simulate_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SwitchSimulateRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /api/v1/switch/decisions:
+    post:
+      tags:
+      - Switch Optimizer
+      summary: Persist a switch decision
+      description: Saves the selected mill-switch plan to the database and appends a SHA-256 audit log entry. **RBAC:** `Merchandiser`,
+        `Factory MD`. **Errors:** `401`, `403`, `409`, `422`.
+      operationId: save_switch_decision_api_v1_switch_decisions_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SaveSwitchDecisionRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /api/v1/switch/reallocate:
+    post:
+      tags:
+      - Switch Optimizer
+      summary: Reallocate MOQ surplus to a secondary PO
+      description: 'Transfers excess MOQ yarn buffer from a primary switch decision onto a secondary PO (e.g., `PO #412`)
+        with ledger and audit updates. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `404`, `409`, `422`.'
+      operationId: reallocate_moq_surplus_api_v1_switch_reallocate_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReallocateMoqRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /api/v1/switch/decisions/{decision_id}/drafts:
+    post:
+      tags:
+      - Switch Optimizer
+      summary: Generate approval drafts from a switch decision
+      description: Creates human-in-the-loop approval drafts (buyer mill-waiver, alternate mill PO, spend approval) linked
+        to `decision_id`. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `404`, `409`.
+      operationId: generate_drafts_from_decision_api_v1_switch_decisions__decision_id__drafts_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: decision_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Decision Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/suppliers:
+    get:
+      tags:
+      - Suppliers & ML Risk
+      summary: List suppliers with XGBoost delay risk scores
+      description: Scores active suppliers using the trained XGBoost delay classifier (`delay_xgb.json`) with cold-start fallback
+        for new vendors (`<60d`). **RBAC:** Any authenticated role (`Buying House` receives privacy-masked `BuyingHouseSupplierOut`).
+        **Errors:** `401`.
+      operationId: get_suppliers_api_v1_suppliers_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+      security:
+      - HTTPBearer: []
+  /api/v1/suppliers/{global_supplier_key}/benchmarks:
+    get:
+      tags:
+      - Suppliers & ML Risk
+      summary: Get k-anonymous supplier benchmarks
+      description: Returns aggregated cross-factory OTIF/lead-time benchmarks suppressed when cohort size `< K_ANONYMITY_MIN`
+        (5). **RBAC:** Any authenticated role. **Errors:** `401`, `404`.
+      operationId: get_supplier_benchmarks_api_v1_suppliers__global_supplier_key__benchmarks_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: global_supplier_key
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Global Supplier Key
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/copilot/query:
+    post:
+      tags:
+      - Contract Copilot
+      summary: Query the SQL & Contract RAG Copilot
+      description: Answers natural-language questions over factory POs and contract clauses using parameterized ORM queries,
+        RBAC-scoped ChromaDB retrieval, pre-LLM PII/price redaction, and fail-closed `OUT_OF_SCOPE` refusal. **RBAC:** `Merchandiser`,
+        `Factory MD`. **Errors:** `401`, `403`, `422`, `429`.
+      operationId: query_copilot_api_v1_copilot_query_post
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CopilotQueryRequest'
+        required: true
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+      security:
+      - HTTPBearer: []
+  /api/v1/audit:
+    get:
+      tags:
+      - Approvals & Audit
+      summary: List immutable audit log records
+      description: Returns tenant-scoped audit log entries ordered newest first (default `limit=100`). **RBAC:** `Merchandiser`,
+        `Factory MD`. **Errors:** `401`, `403`.
+      operationId: list_audit_logs_api_v1_audit_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: limit
+        in: query
+        required: false
+        schema:
+          type: integer
+          default: 100
+          title: Limit
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/audit/verify:
+    get:
+      tags:
+      - Approvals & Audit
+      summary: Verify SHA-256 audit hash chain
+      description: Recomputes the SHA-256 chain across all audit records for the active factory and reports integrity status.
+        **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`.
+      operationId: verify_audit_api_v1_audit_verify_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+      security:
+      - HTTPBearer: []
+  /api/v1/approvals:
+    get:
+      tags:
+      - Approvals & Audit
+      summary: List approval drafts
+      description: Returns all pending, approved, rejected, and changes-requested approval drafts for the factory. **RBAC:**
+        `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`.
+      operationId: list_approvals_api_v1_approvals_get
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+      security:
+      - HTTPBearer: []
+  /api/v1/approvals/{draft_id}:
+    patch:
+      tags:
+      - Approvals & Audit
+      summary: Edit an approval draft
+      description: Updates mutable fields (e.g., notes, message body) on an approval draft prior to final decision. **RBAC:**
+        `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `404`, `409` locked/decided.
+      operationId: patch_approval_api_v1_approvals__draft_id__patch
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: draft_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Draft Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PatchApprovalRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/approvals/{draft_id}/decide:
+    post:
+      tags:
+      - Approvals & Audit
+      summary: Approve, reject, or request changes on a draft
+      description: Records an approval decision and appends to the SHA-256 audit chain. Spend-authorizing drafts require **`Factory
+        MD`**. **RBAC:** `Merchandiser`, `Factory MD` (MD-only for spend lock). **Errors:** `401`, `403`, `404`, `409`, `422`.
+      operationId: decide_approval_api_v1_approvals__draft_id__decide_post
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: draft_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Draft Id
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DecideApprovalRequest'
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+  /api/v1/approvals/{draft_id}/pdf:
+    get:
+      tags:
+      - Approvals & Audit
+      summary: Export Buyer Mill-Waiver & Carbon PDF
+      description: Generates a downloadable ReportLab PDF containing the Buyer Mill-Waiver and estimated UN SDG 9.4 avoided
+        air-freight CO₂e emissions. **RBAC:** `Merchandiser`, `Factory MD`. **Errors:** `401`, `403`, `404`.
+      operationId: export_approval_pdf_api_v1_approvals__draft_id__pdf_get
+      security:
+      - HTTPBearer: []
+      parameters:
+      - name: draft_id
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Draft Id
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema: {}
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+components:
+  schemas:
+    Body_import_pos_csv_api_v1_pos_import_csv_post:
+      properties:
+        file:
+          type: string
+          format: binary
+          contentMediaType: application/octet-stream
+          title: File
+      type: object
+      required:
+      - file
+      title: Body_import_pos_csv_api_v1_pos_import_csv_post
+    Body_upload_challan_file_api_v1_ocr_challans_post:
+      properties:
+        file:
+          anyOf:
+          - type: string
+            format: binary
+            contentMediaType: application/octet-stream
+          - type: 'null'
+          title: File
+        challan_no:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Challan No
+        po_ref:
+          type: string
+          title: Po Ref
+          default: 'PO #409'
+        unit:
+          type: string
+          title: Unit
+          default: kg
+        supplier_name:
+          type: string
+          title: Supplier Name
+          default: Supplier B (Gazipur)
+        material:
+          type: string
+          title: Material
+          default: Combed Cotton Yarn (30s)
+        raw_qty:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Raw Qty
+        raw_unit_price:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Raw Unit Price
+        raw_total:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Raw Total
+      type: object
+      title: Body_upload_challan_file_api_v1_ocr_challans_post
+    ChallanExtractRequest:
+      properties:
+        challan_no:
+          type: string
+          maxLength: 64
+          minLength: 1
+          title: Challan No
+        po_number:
+          type: string
+          maxLength: 32
+          title: Po Number
+          default: 'PO #409'
+        supplier_name:
+          type: string
+          maxLength: 160
+          title: Supplier Name
+          default: Supplier B (Gazipur)
+        material:
+          type: string
+          maxLength: 160
+          title: Material
+          default: Combed Cotton Yarn (30s)
+        raw_qty:
+          type: string
+          maxLength: 64
+          title: Raw Qty
+        raw_unit_price:
+          type: string
+          maxLength: 64
+          title: Raw Unit Price
+        raw_total:
+          type: string
+          maxLength: 64
+          title: Raw Total
+        unit:
+          type: string
+          maxLength: 16
+          title: Unit
+          default: kg
+      type: object
+      required:
+      - challan_no
+      - raw_qty
+      - raw_unit_price
+      - raw_total
+      title: ChallanExtractRequest
+    CommitChallanRequest:
+      properties:
+        qty:
+          anyOf:
+          - type: number
+            maximum: 100000000.0
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Qty
+        unit_price_usd:
+          anyOf:
+          - type: number
+            maximum: 100000000.0
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Unit Price Usd
+        total_usd:
+          anyOf:
+          - type: number
+            maximum: 100000000.0
+            exclusiveMinimum: 0.0
+          - type: 'null'
+          title: Total Usd
+      type: object
+      title: CommitChallanRequest
+    CopilotQueryRequest:
+      properties:
+        query:
+          type: string
+          maxLength: 500
+          minLength: 1
+          title: Query
+      type: object
+      required:
+      - query
+      title: CopilotQueryRequest
+    CreatePoRequest:
+      properties:
+        po_number:
+          type: string
+          maxLength: 32
+          minLength: 2
+          title: Po Number
+        buyer_code:
+          type: string
+          maxLength: 64
+          minLength: 2
+          title: Buyer Code
+        supplier_name:
+          type: string
+          maxLength: 160
+          minLength: 2
+          title: Supplier Name
+        style:
+          type: string
+          maxLength: 160
+          minLength: 2
+          title: Style
+        qty:
+          type: integer
+          maximum: 1000000.0
+          exclusiveMinimum: 0.0
+          title: Qty
+        etd:
+          type: string
+          maxLength: 32
+          title: Etd
+          default: '2026-12-28'
+        days_to_cutoff:
+          type: integer
+          maximum: 180.0
+          minimum: 0.0
+          title: Days To Cutoff
+          default: 14
+        vessel_name:
+          type: string
+          maxLength: 120
+          title: Vessel Name
+          default: MV Chattogram Feeder V.19
+        air_freight_risk_usd:
+          type: number
+          maximum: 1000000000.0
+          minimum: 0.0
+          title: Air Freight Risk Usd
+          default: 15000.0
+        unit_price_usd:
+          type: number
+          maximum: 1000000000.0
+          minimum: 0.0
+          title: Unit Price Usd
+          default: 5.5
+        cm_cost_usd:
+          type: number
+          maximum: 1000000000.0
+          minimum: 0.0
+          title: Cm Cost Usd
+          default: 1.25
+        grams_per_unit:
+          type: integer
+          maximum: 2000.0
+          minimum: 50.0
+          title: Grams Per Unit
+          default: 200
+        wastage_pct:
+          type: number
+          maximum: 40.0
+          minimum: 0.0
+          title: Wastage Pct
+          default: 10.0
+        on_hand_kg:
+          type: integer
+          maximum: 100000000.0
+          minimum: 0.0
+          title: On Hand Kg
+          default: 0
+        notes:
+          type: string
+          maxLength: 500
+          title: Notes
+          default: ''
+      type: object
+      required:
+      - po_number
+      - buyer_code
+      - supplier_name
+      - style
+      - qty
+      title: CreatePoRequest
+    DecideApprovalRequest:
+      properties:
+        status:
+          type: string
+          title: Status
+        version:
+          type: integer
+          minimum: 1.0
+          title: Version
+      type: object
+      required:
+      - status
+      - version
+      title: DecideApprovalRequest
+    DecideStockAdjustmentRequest:
+      properties:
+        decision:
+          type: string
+          enum:
+          - approve
+          - reject
+          title: Decision
+        note:
+          type: string
+          maxLength: 500
+          title: Note
+          default: ''
+      type: object
+      required:
+      - decision
+      title: DecideStockAdjustmentRequest
+    DemoSwitchRequest:
+      properties:
+        role:
+          type: string
+          title: Role
+        factory_id:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Factory Id
+      type: object
+      required:
+      - role
+      title: DemoSwitchRequest
+    HTTPValidationError:
+      properties:
+        detail:
+          items:
+            $ref: '#/components/schemas/ValidationError'
+          type: array
+          title: Detail
+      type: object
+      title: HTTPValidationError
+    PatchApprovalRequest:
+      properties:
+        subject:
+          anyOf:
+          - type: string
+            maxLength: 255
+          - type: 'null'
+          title: Subject
+        body:
+          anyOf:
+          - type: string
+            maxLength: 8000
+          - type: 'null'
+          title: Body
+        version:
+          type: integer
+          minimum: 1.0
+          title: Version
+      type: object
+      required:
+      - version
+      title: PatchApprovalRequest
+    PatchBomItemRequest:
+      properties:
+        wastage_pct:
+          type: number
+          maximum: 40.0
+          minimum: 0.0
+          title: Wastage Pct
+      type: object
+      required:
+      - wastage_pct
+      title: PatchBomItemRequest
+    PatchChallanReviewRequest:
+      properties:
+        qty:
+          type: number
+          maximum: 100000000.0
+          exclusiveMinimum: 0.0
+          title: Qty
+        unit_price_usd:
+          type: number
+          maximum: 100000000.0
+          exclusiveMinimum: 0.0
+          title: Unit Price Usd
+        total_usd:
+          type: number
+          maximum: 100000000.0
+          exclusiveMinimum: 0.0
+          title: Total Usd
+      type: object
+      required:
+      - qty
+      - unit_price_usd
+      - total_usd
+      title: PatchChallanReviewRequest
+    ReallocateMoqRequest:
+      properties:
+        decision_id:
+          type: string
+          title: Decision Id
+        target_po_number:
+          type: string
+          title: Target Po Number
+          default: 'PO #412'
+        kg:
+          type: integer
+          exclusiveMinimum: 0.0
+          title: Kg
+      type: object
+      required:
+      - decision_id
+      - kg
+      title: ReallocateMoqRequest
+    SaveSwitchDecisionRequest:
+      properties:
+        deficit_kg:
+          type: integer
+          maximum: 10000000.0
+          minimum: 0.0
+          title: Deficit Kg
+          default: 1400
+        moq_kg:
+          type: integer
+          maximum: 10000000.0
+          minimum: 0.0
+          title: Moq Kg
+          default: 1500
+        ud_days:
+          type: integer
+          maximum: 30.0
+          minimum: 0.0
+          title: Ud Days
+          default: 2
+        days_to_cutoff:
+          type: integer
+          maximum: 60.0
+          minimum: 1.0
+          title: Days To Cutoff
+          default: 9
+        air_freight_usd:
+          type: number
+          maximum: 1000000000.0
+          minimum: 0.0
+          title: Air Freight Usd
+          default: 28000.0
+        mill_premium_usd:
+          type: number
+          maximum: 1000000000.0
+          minimum: 0.0
+          title: Mill Premium Usd
+          default: 1850.0
+        ud_fee_usd:
+          type: number
+          maximum: 1000000000.0
+          minimum: 0.0
+          title: Ud Fee Usd
+          default: 350.0
+        partial_air_freight:
+          type: boolean
+          title: Partial Air Freight
+          default: false
+        tonnes:
+          type: number
+          maximum: 1000000.0
+          minimum: 0.0
+          title: Tonnes
+          default: 2.5
+        km:
+          type: number
+          maximum: 100000.0
+          minimum: 0.0
+          title: Km
+          default: 7500.0
+        po_number:
+          type: string
+          title: Po Number
+          default: 'PO #409'
+      type: object
+      title: SaveSwitchDecisionRequest
+    StockAdjustRequest:
+      properties:
+        mode:
+          type: string
+          enum:
+          - delta
+          - set
+          title: Mode
+        qty:
+          type: number
+          maximum: 10000000.0
+          minimum: -10000000.0
+          title: Qty
+        reason_code:
+          type: string
+          enum:
+          - PHYSICAL_COUNT
+          - UNLOGGED_CHALLAN
+          - DAMAGE_SHRINKAGE
+          - RETURN_TO_SUPPLIER
+          - TRANSFER_CORRECTION
+          - OPENING_BALANCE
+          title: Reason Code
+        note:
+          type: string
+          maxLength: 500
+          minLength: 10
+          title: Note
+        expected_inventory_rev:
+          type: integer
+          minimum: 0.0
+          title: Expected Inventory Rev
+      type: object
+      required:
+      - mode
+      - qty
+      - reason_code
+      - note
+      - expected_inventory_rev
+      title: StockAdjustRequest
+    SwitchSimulateRequest:
+      properties:
+        deficit_kg:
+          type: integer
+          maximum: 10000000.0
+          minimum: 0.0
+          title: Deficit Kg
+          default: 1400
+        moq_kg:
+          type: integer
+          maximum: 10000000.0
+          minimum: 0.0
+          title: Moq Kg
+          default: 1500
+        ud_days:
+          type: integer
+          maximum: 30.0
+          minimum: 0.0
+          title: Ud Days
+          default: 2
+        days_to_cutoff:
+          type: integer
+          maximum: 60.0
+          minimum: 1.0
+          title: Days To Cutoff
+          default: 9
+        air_freight_usd:
+          type: number
+          maximum: 1000000000.0
+          minimum: 0.0
+          title: Air Freight Usd
+          default: 28000.0
+        mill_premium_usd:
+          type: number
+          maximum: 1000000000.0
+          minimum: 0.0
+          title: Mill Premium Usd
+          default: 1850.0
+        ud_fee_usd:
+          type: number
+          maximum: 1000000000.0
+          minimum: 0.0
+          title: Ud Fee Usd
+          default: 350.0
+        partial_air_freight:
+          type: boolean
+          title: Partial Air Freight
+          default: false
+        tonnes:
+          type: number
+          maximum: 1000000.0
+          minimum: 0.0
+          title: Tonnes
+          default: 2.5
+        km:
+          type: number
+          maximum: 100000.0
+          minimum: 0.0
+          title: Km
+          default: 7500.0
+      type: object
+      title: SwitchSimulateRequest
+    ValidationError:
+      properties:
+        loc:
+          items:
+            anyOf:
+            - type: string
+            - type: integer
+          type: array
+          title: Location
+        msg:
+          type: string
+          title: Message
+        type:
+          type: string
+          title: Error Type
+        input:
+          title: Input
+        ctx:
+          type: object
+          title: Context
+      type: object
+      required:
+      - loc
+      - msg
+      - type
+      title: ValidationError
+  securitySchemes:
+    HTTPBearer:
+      type: http
+      scheme: bearer
+tags:
+- name: Health & Demo
+  description: Liveness/readiness probes and sandbox database reset for live demos.
+- name: Authentication
+  description: Issues role-scoped JWT Bearer tokens (`Merchandiser`, `Factory MD`, `Buying House`).
+- name: Dashboard
+  description: KPI aggregation endpoint with automatic Buying House privacy masking (`Buyer-EU-07`).
+- name: Purchase Orders
+  description: Zero-ERP purchase order listing, manual creation, and CSV bulk import with formula-injection sanitization.
+- name: BOM & Inventory Ledger
+  description: Bill of Materials tracking, optimistic-locked stock updates, append-only ledger events, MD approval queue,
+    and reconciliation.
+- name: OCR Challans
+  description: Bangla/English delivery challan OCR (PNG/JPEG/PDF), manual field review, Decimal math gate, and atomic ledger
+    commit.
+- name: Switch Optimizer
+  description: Constrained SciPy MILP mill-switch simulation, decision persistence, MOQ surplus reallocation, and draft generation.
+- name: Suppliers & ML Risk
+  description: XGBoost supplier delay risk scoring (with cold-start fallback) and k-anonymous industry benchmarks.
+- name: Contract Copilot
+  description: RBAC-scoped ChromaDB RAG + parameterized ORM copilot with pre-LLM PII/price redaction.
+- name: Approvals & Audit
+  description: Human-in-the-loop approval drafts, MD-only spend sign-off, SHA-256 hash-chain audit verification, and ReportLab
+    PDF export.
+servers:
+- url: http://localhost:8000
+  description: Local FastAPI Development Server

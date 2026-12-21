@@ -7,6 +7,7 @@ import {
   ScanText,
   MessageSquareCode,
   ShieldCheck,
+  BookOpen,
   type LucideIcon,
 } from 'lucide-react';
 import type { UserRole, TranslationDict } from '../../i18n';
@@ -68,5 +69,12 @@ export const NAV_ITEMS: NavItemConfig[] = [
     key: 'approvals',
     icon: ShieldCheck,
     roles: ['Merchandiser', 'Factory MD'],
+  },
+  {
+    path: '/api-docs',
+    key: 'apiDocs',
+    icon: BookOpen,
+    roles: ['Merchandiser', 'Factory MD', 'Buying House'],
+    badge: 'Swagger',
   },
 ];

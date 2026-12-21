@@ -23,6 +23,9 @@ const CopilotPage = React.lazy(() =>
 const ApprovalsPage = React.lazy(() =>
   import('./pages/ApprovalsPage').then((m) => ({ default: m.ApprovalsPage }))
 );
+const ApiDocsPage = React.lazy(() =>
+  import('./pages/ApiDocsPage').then((m) => ({ default: m.ApiDocsPage }))
+);
 
 const PageFallback: React.FC = () => (
   <div className="space-y-4 animate-pulse" aria-busy="true" aria-label="Loading view">
@@ -106,6 +109,14 @@ export function App() {
                   element={
                     <RequireRole allowed={['Merchandiser', 'Factory MD']}>
                       <ApprovalsPage />
+                    </RequireRole>
+                  }
+                />
+                <Route
+                  path="/api-docs"
+                  element={
+                    <RequireRole allowed={['Merchandiser', 'Factory MD', 'Buying House']}>
+                      <ApiDocsPage />
                     </RequireRole>
                   }
                 />
